@@ -1,14 +1,15 @@
+import pickle
 import sys
 from pathlib import Path
+
+import numpy as np
+import pytest
+import segmentation_models_pytorch as smp
+import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-
-import numpy as np  # noqa: E402
-import pytest  # noqa: E402
-import segmentation_models_pytorch as smp  # noqa: E402
-import torch  # noqa: E402
 
 from core.inference import (  # noqa: E402
     DEFAULT_MEAN,
@@ -17,6 +18,7 @@ from core.inference import (  # noqa: E402
     compute_ela,
     preprocess_image,
 )
+from scripts.evaluate_folder import compute_pixel_auc  # noqa: E402
 
 
 def _sample_rgb(height: int = 240, width: int = 320) -> np.ndarray:
@@ -39,6 +41,19 @@ def test_missing_checkpoint_raises_file_not_found(tmp_path: Path) -> None:
     missing = tmp_path / "does_not_exist.pth"
     with pytest.raises(FileNotFoundError, match="casia2_best_checkpoint.pth"):
         TamperDetector(missing)
+
+
+def test_weights_only_blocks_unsafe_pickle_checkpoint(tmp_path: Path) -> None:
+    class _UnsafePayload:
+        def __reduce__(self):
+            return (eval, ("1+1",))
+
+    bad_ckpt = tmp_path / "unsafe.pth"
+    with bad_ckpt.open("wb") as f:
+        pickle.dump(_UnsafePayload(), f)
+
+    with pytest.raises(Exception):
+        TamperDetector(bad_ckpt)
 
 
 def test_preprocessing_6ch_shape_and_normalization() -> None:
@@ -76,6 +91,7 @@ def test_detector_loads_6ch_unetpp_dict_checkpoint(tmp_path: Path) -> None:
     torch.save(
         {
             "model_state_dict": model.state_dict(),
+            "arch": "UnetPlusPlus",
             "encoder_name": "efficientnet-b3",
             "in_channels": 6,
             "img_size": 384,
@@ -91,6 +107,7 @@ def test_detector_loads_6ch_unetpp_dict_checkpoint(tmp_path: Path) -> None:
     assert detector.arch_name == "UnetPlusPlus"
     assert detector.encoder_name == "efficientnet-b3"
     assert detector.in_channels == 6
+    assert detector.img_size == 384
     assert detector.best_threshold == pytest.approx(0.45)
 
     rgb = _sample_rgb(180, 220)
@@ -127,9 +144,18 @@ def test_detector_loads_3ch_raw_unet_checkpoint(tmp_path: Path) -> None:
     assert detector.arch_name == "Unet"
     assert detector.encoder_name == "resnet34"
     assert detector.in_channels == 3
+    assert detector.img_size == 256
 
     rgb = _sample_rgb(120, 160)
     out = detector.predict(rgb)
     assert out["prob_map"].shape == (120, 160)
     assert out["mask"].shape == (120, 160)
     assert out["overlay"].shape == rgb.shape
+
+
+def test_compute_pixel_auc_exact_separation() -> None:
+    y_true = np.array([[0, 0], [1, 1]], dtype=np.uint8)
+    y_good = np.array([[0.1, 0.2], [0.8, 0.9]], dtype=np.float32)
+    y_bad = np.array([[0.9, 0.8], [0.2, 0.1]], dtype=np.float32)
+    assert compute_pixel_auc(y_true, y_good) == pytest.approx(1.0)
+    assert compute_pixel_auc(y_true, y_bad) == pytest.approx(0.0)

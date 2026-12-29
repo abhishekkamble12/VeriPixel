@@ -1,209 +1,174 @@
-# Image Forgery Localization (`tamper-locator`)
+# VeriPixel — Image Forgery Localization
 
-A PyTorch image manipulation localization application featuring an interactive **Streamlit** web interface and a **CLI batch folder evaluator**. It computes Error Level Analysis (ELA) maps, runs pixel-level segmentation inference, and produces probability heatmaps, binary masks, and blended tampering overlays.
+VeriPixel is an end-to-end PyTorch image manipulation localization project featuring a **leakage-free CASIA 2.0 training pipeline**, **pixel-level evaluation tools (IoU, Pixel F1, ROC-AUC)**, and a **Streamlit web application** with built-in Error Level Analysis (ELA) visualization.
+
+> **Current Model Honesty Note:** The trained checkpoint currently included locally (`models/casia2_best_checkpoint.pth`) is the **3-channel RGB `Unet` (`resnet34`) baseline (`256×256`)** trained on CASIA 2.0 tampered pairs (`Test IoU: 0.2704`, `Test Pixel F1: 0.3218`). In this mode, the ELA map is computed in the UI for visual forensic inspection only. A full **6-channel RGB + ELA `UnetPlusPlus` (`efficientnet-b3`, `384×384`)** training pipeline is implemented in `scripts/train.py` and ready for GPU training and ablation.
 
 ---
 
-## Features
+## Results & Benchmark Summary
 
-- **Automatic Checkpoint Detection (`core/inference.py`)**:
-  - **6-channel RGB + ELA metadata checkpoint**: `segmentation_models_pytorch.UnetPlusPlus` (default `efficientnet-b3`, reading `model_state_dict`, `encoder_name`, `in_channels`, `img_size`, `ela_quality`, `best_threshold`, `mean`, `std`).
-  - **3-channel raw `state_dict` (`OrderedDict`) checkpoint**: Automatically infers architecture (`Unet` vs. `UnetPlusPlus`), ResNet/EfficientNet encoder backbone (`resnet18`, `resnet34`, `resnet50`, `resnet101`, `efficientnet-b3`), and `in_channels` (`3` or `6`), stripping DDP `module.` prefixes if present.
-- **Interactive Streamlit UI (`app.py`)**:
-  - Upload `.jpg`, `.jpeg`, `.png`, `.tif`, or `.tiff` images (with automatic EXIF orientation handling via `ImageOps.exif_transpose`).
-  - Real-time threshold and alert-area sliders, model info inspector, metrics summary, 4-panel visual comparison, and one-click PNG downloads for the overlay and binary mask.
-- **Batch CLI Evaluator (`scripts/evaluate_folder.py`)**:
-  - Recursively scans image folders to compute false-positive and flagged-area statistics (`Count`, `Mean flagged %`, `Median flagged %`, `> 1%`, and `> 5%` rates).
-- **Ready-to-Run Demo Images (`demo_images/`)**:
-  - Includes calibrated authentic and spliced/tampered JPEG samples (`authentic_demo.jpg` and `tampered_demo.jpg`) for immediate testing.
+### CASIA 2.0 Grouped-Split Experiments (`seed=42`, 0 group overlap)
+
+| Model | Input | Resolution | Loss | CASIA2 Test IoU | CASIA2 Test Pixel F1 | Pixel AUC | Authentic FPR |
+| :--- | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
+| **`Unet` (`resnet34`)** *(current checkpoint)* | 3-ch RGB | `256×256` | `0.5 BCE + 0.5 Dice` | **0.2704** *(731 Tp)* | **0.3218** *(731 Tp)* | — | *Pending `Au` split* |
+| **`UnetPlusPlus` (`efficientnet-b3`)** | 6-ch RGB + ELA | `384×384` | `0.5 Focal + 0.5 Dice` | *Pending GPU run* | *Pending GPU run* | *Pending GPU run* | *Pending GPU run* |
+| **Cross-Dataset (Columbia / COVERAGE)** | Best checkpoint | `—` | Zero-shot eval | *Pending GPU run* | *Pending GPU run* | *Pending GPU run* | *Pending GPU run* |
+
+### Included 4-Sample Real CASIA 2.0 Verification (`demo_images/`)
+
+Running `scripts/evaluate_folder.py --folder demo_images/samples --mask-dir demo_images/masks` on the 4 real CASIA2 sample pairs gives:
+- **Mean IoU:** `0.3528` | **Mean Pixel F1:** `0.4129` | **Mean Pixel ROC-AUC:** `0.8899`
+
+![Demo Predictions and Failures](assets/demo_results.png)
+
+---
+
+## Training Curves & Unseen Test Analysis
+
+### Baseline Training Curves (`Unet` + `resnet34`, 15 epochs)
+
+![Training Curves](assets/training_curves.png)
+
+### Qualitative Unseen Test Results & Honest Failure Cases (`731` CASIA2 Test Images)
+
+![Unseen Test Predictions](assets/test_predictions.png)
+
+**What works vs. where the 3-channel RGB baseline fails:**
+- **Strong detections:** Distinct object splices with lighting/boundary contrast (`Test #197` IoU `0.833`, `Test #286` IoU `0.651`, `Test #683` IoU `0.642`, demo `nat00033_cha00086_11502` IoU `0.807` / F1 `0.893`).
+- **Failure Mode 1 — Small or scattered edits:** Multi-petal or tiny regions lose spatial detail at `256×256` (`demo` `pla00035_pla00033_10997` IoU `0.000`, `Test #522` IoU `0.000`, `Test #579` dark boundary IoU `0.000`).
+- **Failure Mode 2 — Same-source copy-move:** Blended texture from the same photograph (`demo` `pla00077_pla00077_11212` IoU `0.004`, `Test #598` IoU `0.000`) lacks strong RGB semantic boundaries.
+- **Failure Mode 3 — Smooth-region false alarms:** Because v1 trained solely on `CASIA2/Tp` without authentic (`Au`) zero-mask negatives, smooth textures (e.g., sky/paintings in `Test #522` and `Test #433`) can trigger false positives. Including `Au` images via `--au-dir` in `scripts/prepare_splits.py` directly addresses this.
 
 ---
 
 ## Project Structure
 
 ```text
-Casia_project/
+VeriPixel/
+├── assets/
+│   ├── demo_results.png         # 4-sample CASIA2 prediction & failure comparison
+│   ├── test_predictions.png     # 8 unseen CASIA2 test-set predictions
+│   └── training_curves.png      # Baseline loss, IoU, and F1 curves
 ├── core/
-│   ├── __init__.py           # Public exports from core.inference
-│   └── inference.py          # compute_ela, preprocess_image, TamperDetector
+│   ├── __init__.py
+│   └── inference.py             # compute_ela, preprocess_image, weights_only=True TamperDetector
 ├── demo_images/
-│   ├── authentic_demo.jpg    # Single-compressed authentic sample
-│   └── tampered_demo.jpg     # Spliced & recompressed forgery sample
+│   ├── samples/                 # 4 real CASIA2 sample images
+│   └── masks/                   # Matching *_gt.png ground-truth binary masks
 ├── models/
-│   ├── casia2_best_checkpoint.pth  # Trained PyTorch weights (git-ignored)
-│   └── README.md             # Checkpoint placement & schema reference
+│   ├── casia2_best_checkpoint.pth  # Local weights (git-ignored)
+│   └── README.md                # Checkpoint schema & Hugging Face Hub auto-download guide
+├── notebooks/
+│   └── casia2_experiments.ipynb # Cleaned Colab exploration & baseline training notebook
 ├── scripts/
-│   └── evaluate_folder.py    # CLI batch folder evaluator
+│   ├── prepare_splits.py        # Leakage-free Union-Find grouped train/val/test CSV builder
+│   ├── train.py                 # Seeded PyTorch trainer (3ch RGB or 6ch RGB+ELA) + threshold tuning
+│   └── evaluate_folder.py       # CLI evaluator: IoU/F1/ROC-AUC (with GT) & flagged-area stats
 ├── tests/
-│   └── test_inference.py     # Pytest smoke & preprocessing tests
-├── app.py                    # Streamlit web application
-├── requirements.txt          # Python dependencies
-├── .gitignore                # Ignores .venv/, __pycache__/, *.pyc, *.pth, .pytest_cache/
+│   └── test_inference.py        # Pytest suite (ELA, shapes, weights_only security, mock inference, AUC)
+├── app.py                       # Streamlit web application
+├── requirements.txt             # Pinned Python dependencies
+├── .gitignore
 └── README.md
 ```
 
 ---
 
-## Setup & Installation
+## Setup
 
-### 1. Create & Activate a Virtual Environment
-
-**macOS / Linux:**
+### macOS / Linux
 
 ```zsh
 python3 -m venv .venv
 source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-*(On macOS, Homebrew and python.org install `python3` rather than unversioned `python`; once `.venv` is activated, both `python` and `pip` work inside the virtual environment.)*
-
-**Windows (PowerShell):**
+### Windows (PowerShell)
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-```
-
-### 2. Install Dependencies
-
-```bash
 pip install -r requirements.txt
 ```
 
-Installed packages (`requirements.txt`): `streamlit`, `torch`, `torchvision`, `segmentation-models-pytorch`, `opencv-python-headless`, `pillow`, `numpy`, `pytest`.
+---
 
-### 3. Place the Model Checkpoint
+## Getting Weights & Running the App
 
-Ensure your trained checkpoint exists at:
-
-```text
-models/casia2_best_checkpoint.pth
-```
-
-If the checkpoint file is missing when launching `app.py`, the app displays a friendly `st.error` banner with instructions instead of crashing. See [models/README.md](models/README.md) for supported checkpoint schemas.
+1. **Place weights locally** at `models/casia2_best_checkpoint.pth`, **or** set `VERIPIXEL_HF_REPO=<username>/<repo>` so `TamperDetector` auto-downloads the file via `huggingface_hub`.
+2. **Launch Streamlit:**
+   ```bash
+   streamlit run app.py
+   ```
+3. Open `http://localhost:8501`, upload an image (`.jpg`, `.jpeg`, `.png`, `.tif`, `.tiff`) **or select one of the built-in CASIA2 samples** in the sidebar to view ground-truth comparison alongside ELA, probability heatmap, overlay, and downloadable PNG exports.
 
 ---
 
-## Running the Application
+## Reproducible Training & Evaluation
 
-### Launch the Streamlit Web App
+### 1. Build Leakage-Free Grouped Splits (`Tp` + `Au`)
+
+`scripts/prepare_splits.py` uses Union-Find connected components across CASIA2 source/target tokens (`Tp_*` and optional `Au_*`) so derived forgeries and their original source photos never split across train, val, and test:
 
 ```bash
-streamlit run app.py
+python scripts/prepare_splits.py \
+  --tp-dir path/to/CASIA2/Tp \
+  --mask-dir path/to/CASIA2.0_Groundtruth \
+  --au-dir path/to/CASIA2/Au \
+  --out-dir data/splits \
+  --seed 42
 ```
 
-Open `http://localhost:8501` in your browser.
-
-#### Streamlit Controls & Outputs
-
-| Component | Details |
-| :--- | :--- |
-| **Detection Threshold** (Sidebar) | Slider `0.10`–`0.90` (step `0.05`, defaults to checkpoint `best_threshold`) |
-| **Min Flagged Area (%) for Alert** (Sidebar) | Slider `0.5`–`10.0` (step `0.5`, default `1.5%`) |
-| **Model Info** (Sidebar Expander) | Displays `Architecture`, `Encoder`, `Input Channels`, `Image Size`, and `Device` (`cpu`/`cuda`) |
-| **Verdict Banner** | Red `st.error` (*Potential Manipulation Detected*) if `forged_pct >= min_area_pct`, else green `st.success` (*Likely Authentic / Low-Confidence Artifact*) |
-| **Metrics Row** | `Resolution`, `Flagged Area (%)`, `Max Confidence`, `Active Threshold` |
-| **4-Column Visualization** | `Original Image`, `ELA Map`, `Probability Heatmap` (`COLORMAP_JET`), `Detected Overlay` (45% red / 55% original on flagged pixels) |
-| **Downloads** | `<name>_overlay.png` and `<name>_mask.png` (`0`/`255` binary PNG) |
-
----
-
-## Quick Test with Included Demo Images
-
-Two sample images are provided in `demo_images/`:
-
-- `demo_images/authentic_demo.jpg` — clean single-compressed JPEG
-- `demo_images/tampered_demo.jpg` — spliced patch recompressed at lower JPEG quality (`quality=55`) before saving
-
-Upload both inside the Streamlit app at `http://localhost:8501`, or run the CLI evaluator on `demo_images/`:
+### 2. Train Baseline (`3-ch RGB`) or Upgraded (`6-ch RGB + ELA`)
 
 ```bash
-python scripts/evaluate_folder.py --folder demo_images
+# Upgraded 6-channel RGB + ELA UnetPlusPlus (efficientnet-b3 @ 384x384)
+python scripts/train.py \
+  --train-csv data/splits/train.csv \
+  --val-csv data/splits/val.csv \
+  --test-csv data/splits/test.csv \
+  --arch unetplusplus \
+  --encoder efficientnet-b3 \
+  --in-channels 6 \
+  --img-size 384 \
+  --loss focal_dice \
+  --epochs 25 \
+  --batch-size 8 \
+  --seed 42 \
+  --out models/casia2_best_checkpoint.pth
 ```
 
-Verified output with the current 3-channel `Unet` (`resnet34`) checkpoint:
-- `authentic_demo.jpg`: `0.07%` flagged (`max_prob: 0.610`)
-- `tampered_demo.jpg`: `6.61%` flagged (`max_prob: 1.000`, `0.994` mean probability inside the spliced region vs. `0.004` outside)
-- Folder summary: `Count: 2`, `Mean flagged %: 3.34%`, `Median flagged %: 3.34%`, `Images > 1% flagged: 50.00%`, `Images > 5% flagged: 50.00%`
-
----
-
-## Batch Folder Evaluation (`scripts/evaluate_folder.py`)
-
-Evaluate a directory of authentic phone photos, recompressed web images, or tampered samples:
+### 3. Evaluate With Ground Truth (`IoU`, `Pixel F1`, `ROC-AUC`)
 
 ```bash
+# Evaluate the included 4 real CASIA2 sample pairs
 python scripts/evaluate_folder.py \
-  --folder path/to/images \
-  --ckpt models/casia2_best_checkpoint.pth \
-  --limit 200
+  --folder demo_images/samples \
+  --mask-dir demo_images/masks
+
+# Or evaluate a full test CSV (including Authentic FPR if Au samples are present)
+python scripts/evaluate_folder.py --csv data/splits/test.csv --limit 0
 ```
 
-| Flag | Default | Description |
-| :--- | :--- | :--- |
-| `--folder` | *(required)* | Root directory scanned recursively for `.jpg`, `.jpeg`, `.png`, `.tif`, `.tiff` |
-| `--ckpt` | `models/casia2_best_checkpoint.pth` | Path to model checkpoint |
-| `--threshold` | `None` (uses `best_threshold`) | Override pixel probability threshold |
-| `--limit` | `200` | Max sorted images to evaluate (`<= 0` evaluates all) |
-
----
-
-## Model & Preprocessing Contract (`core/inference.py`)
-
-### Pipeline
-
-1. **Error Level Analysis (`compute_ela`)**: Resaves the RGB image to an in-memory JPEG buffer at `quality=90`, computes `np.abs(rgb - recompressed) * 15.0`, clips to `[0, 255]`, and returns `uint8`.
-2. **Preprocessing (`preprocess_image`)**:
-   - Resizes RGB (and ELA when `in_channels == 6`) to `(img_size, img_size)` (`384 × 384` default) via bilinear interpolation.
-   - Normalizes RGB channels with ImageNet `mean=[0.485, 0.456, 0.406]` and `std=[0.229, 0.224, 0.225]`.
-   - Scales ELA channels to `[0.0, 1.0]` and stacks channel-wise into `(1, 6, H, W)` when `in_channels == 6` (or `(1, 3, H, W)` for 3-channel checkpoints).
-3. **Inference (`TamperDetector.predict`)**:
-   - Selects `cuda` if available, else `cpu`.
-   - Applies `torch.sigmoid(model(x))` under `torch.no_grad()` and resizes the probability map back to the original `(width, height)`.
-   - Thresholds probabilities into a `0`/`1` binary mask, computes `forged_pct = mask.mean() * 100.0`, and blends a 45% red / 55% original overlay on masked pixels.
-
-### Python API Example
-
-```python
-import numpy as np
-from PIL import Image, ImageOps
-from core.inference import TamperDetector
-
-detector = TamperDetector("models/casia2_best_checkpoint.pth")
-rgb_np = np.asarray(ImageOps.exif_transpose(Image.open("demo_images/tampered_demo.jpg")).convert("RGB"))
-result = detector.predict(rgb_np, threshold=0.5)
-
-print(result["forged_pct"], result["max_prob"], result["mean_prob"])
-# Result keys: {"ela", "prob_map", "mask", "overlay", "forged_pct", "max_prob", "mean_prob"}
-```
-
----
-
-## Testing (`pytest`)
-
-Run the unit and smoke test suite (does not require `models/casia2_best_checkpoint.pth` to be present):
+### 4. Run Unit & Security Tests
 
 ```bash
 pytest -v
 ```
 
-Covered tests in `tests/test_inference.py`:
-- `test_compute_ela_contract` — verifies `uint8` dtype, `(H, W, 3)` shape, and `[0, 255]` bounds.
-- `test_missing_checkpoint_raises_file_not_found` — confirms clear `FileNotFoundError` guidance when `.pth` is missing.
-- `test_preprocessing_6ch_shape_and_normalization` — verifies `(1, 6, 384, 384)` `float32` tensor output, RGB ImageNet normalization, and `[0, 1]` ELA scaling.
-- `test_detector_loads_6ch_unetpp_dict_checkpoint` — end-to-end mock inference for 6-channel `UnetPlusPlus` (`efficientnet-b3`) metadata dict checkpoints.
-- `test_detector_loads_3ch_raw_unet_checkpoint` — end-to-end mock inference for 3-channel raw `Unet` (`resnet34`) `state_dict` checkpoints.
+Tests verify `compute_ela` bounds, missing-checkpoint handling, `torch.load(..., weights_only=True)` rejection of unsafe pickle payloads, `(1, 6, 384, 384)` preprocessing & normalization, mock 3-ch & 6-ch inference, and `compute_pixel_auc`.
 
 ---
 
-## Deployment & Troubleshooting
+## Technical Limitations & Deployment Notes
 
-- **Headless / Docker Launch**:
+- **When ELA fails:** ELA highlights differences in JPEG compression quantization residuals. It provides little signal on uncompressed PNGs, heavily recompressed images (such as WhatsApp/social media uploads), or splices saved at matching quality.
+- **Resizing trade-off:** Resizing inputs to `256×256` or `384×384` smooths high-frequency `8×8` DCT block artifacts and sensor noise; `compute_ela` runs at native resolution prior to resizing to preserve residual edges before downsampling.
+- **Security:** All checkpoints are loaded strictly via `torch.load(..., weights_only=True)`.
+- **Hugging Face Spaces / Docker:** Set `VERIPIXEL_HF_REPO` in Space variables/secrets and launch with:
   ```bash
-  streamlit run app.py --server.address 0.0.0.0 --server.port 8501
+  streamlit run app.py --server.address 0.0.0.0 --server.port 7860
   ```
-  Mount or copy `models/casia2_best_checkpoint.pth` into the container image or volume (`*.pth` files are excluded by `.gitignore`).
-- **Downloading Checkpoints with `gdown`**:
-  If downloading from Google Drive fails due to permissions or rate limits, ensure `models/` exists first (`mkdir -p models`) and pass browser cookies via `gdown --cookies-from-browser chrome "<drive_url>" -O models/casia2_best_checkpoint.pth` (or download manually via browser and move into `models/`).
-- **Interpreting Results on Real-World Photos**:
-  - Heavy recompression (e.g., WhatsApp, social media downloads) or unusually smooth, featureless synthetic images can increase false-positive scores; adjust **Detection Threshold** and **Min Flagged Area (%)** in the sidebar or benchmark authentic batches with `scripts/evaluate_folder.py`.

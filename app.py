@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -8,13 +9,15 @@ from PIL import Image, ImageOps
 from core.inference import TamperDetector
 
 CKPT_PATH = "models/casia2_best_checkpoint.pth"
+DEMO_SAMPLES_DIR = Path("demo_images/samples")
+DEMO_MASKS_DIR = Path("demo_images/masks")
 
 st.set_page_config(
-    page_title="Image Forgery Localization (RGB + ELA)",
+    page_title="VeriPixel — Image Forgery Localization",
     layout="wide",
 )
 
-st.title("Image Forgery Localization (RGB + ELA)")
+st.title("VeriPixel — Image Forgery Localization")
 
 
 @st.cache_resource
@@ -24,10 +27,8 @@ def load_detector(ckpt_path: str) -> TamperDetector:
 
 def _array_to_png_bytes(arr: np.ndarray) -> bytes:
     buf = io.BytesIO()
-    if arr.ndim == 2:
-        Image.fromarray(arr, mode="L").save(buf, format="PNG")
-    else:
-        Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+    mode = "L" if arr.ndim == 2 else "RGB"
+    Image.fromarray(arr, mode=mode).save(buf, format="PNG")
     return buf.getvalue()
 
 
@@ -42,12 +43,25 @@ try:
 except FileNotFoundError as exc:
     st.error(
         f"Model checkpoint missing: {exc}\n\n"
-        f"Place `casia2_best_checkpoint.pth` at `{CKPT_PATH}` and reload the app."
+        f"Place `casia2_best_checkpoint.pth` at `{CKPT_PATH}` or set `VERIPIXEL_HF_REPO` "
+        "and reload the app."
     )
     st.stop()
 except Exception as exc:
     st.error(f"Failed to load checkpoint `{CKPT_PATH}`: {exc}")
     st.stop()
+
+if detector.in_channels == 6:
+    st.caption(
+        f"Active model: **6-channel RGB + ELA** (`{detector.arch_name}` / "
+        f"`{detector.encoder_name}` @ `{detector.img_size}×{detector.img_size}`)"
+    )
+else:
+    st.caption(
+        f"Active model: **3-channel RGB** (`{detector.arch_name}` / "
+        f"`{detector.encoder_name}` @ `{detector.img_size}×{detector.img_size}`). "
+        "ELA map is computed for visual forensic inspection."
+    )
 
 default_threshold = min(max(round(detector.best_threshold / 0.05) * 0.05, 0.10), 0.90)
 
@@ -67,6 +81,13 @@ with st.sidebar:
         value=1.5,
         step=0.5,
     )
+
+    demo_files = sorted(DEMO_SAMPLES_DIR.glob("*.*")) if DEMO_SAMPLES_DIR.is_dir() else []
+    selected_demo = st.selectbox(
+        "Or Try a Built-in CASIA2 Sample",
+        options=["(None — use uploaded image)"] + [p.name for p in demo_files],
+    )
+
     with st.expander("Model Info"):
         st.write(f"**Architecture:** {detector.arch_name}")
         st.write(f"**Encoder:** {detector.encoder_name}")
@@ -79,11 +100,28 @@ uploaded_file = st.file_uploader(
     type=["jpg", "jpeg", "png", "tif", "tiff"],
 )
 
-if uploaded_file is None:
-    st.info("Upload a JPG, PNG, or TIFF image to run forgery localization.")
+gt_mask: np.ndarray | None = None
+image_name: str | None = None
+pil_img: Image.Image | None = None
+
+if uploaded_file is not None:
+    pil_img = ImageOps.exif_transpose(Image.open(uploaded_file)).convert("RGB")
+    image_name = uploaded_file.name
+elif selected_demo != "(None — use uploaded image)":
+    demo_path = DEMO_SAMPLES_DIR / selected_demo
+    if demo_path.is_file():
+        pil_img = ImageOps.exif_transpose(Image.open(demo_path)).convert("RGB")
+        image_name = demo_path.name
+        gt_path = DEMO_MASKS_DIR / f"{demo_path.stem}_gt.png"
+        if gt_path.is_file():
+            gt_raw = cv2.imread(str(gt_path), cv2.IMREAD_GRAYSCALE)
+            if gt_raw is not None:
+                gt_mask = (gt_raw > 127).astype(np.uint8) * 255
+
+if pil_img is None or image_name is None:
+    st.info("Upload a JPG, PNG, or TIFF image or pick a CASIA2 sample from the sidebar.")
     st.stop()
 
-pil_img = ImageOps.exif_transpose(Image.open(uploaded_file)).convert("RGB")
 rgb_np = np.asarray(pil_img, dtype=np.uint8)
 orig_h, orig_w = rgb_np.shape[:2]
 
@@ -108,13 +146,31 @@ m3.metric("Max Confidence", f"{result['max_prob']:.3f}")
 m4.metric("Active Threshold", f"{threshold:.2f}")
 
 heatmap_rgb = _prob_to_heatmap_rgb(result["prob_map"])
-c1, c2, c3, c4 = st.columns(4)
-c1.image(rgb_np, caption="Original Image", use_container_width=True)
-c2.image(result["ela"], caption="ELA Map", use_container_width=True)
-c3.image(heatmap_rgb, caption="Probability Heatmap", use_container_width=True)
-c4.image(result["overlay"], caption="Detected Overlay", use_container_width=True)
+if gt_mask is not None:
+    pred_bin = result["mask"].astype(np.float32)
+    gt_bin = (gt_mask > 127).astype(np.float32)
+    inter = float((pred_bin * gt_bin).sum())
+    union = float(pred_bin.sum() + gt_bin.sum() - inter)
+    sample_iou = (inter + 1e-6) / (union + 1e-6)
+    sample_f1 = (2.0 * inter + 1e-6) / (float(pred_bin.sum() + gt_bin.sum()) + 1e-6)
+    st.caption(
+        f"Ground-truth comparison (`{image_name}`): **IoU = {sample_iou:.4f}**, "
+        f"**Pixel F1 = {sample_f1:.4f}**"
+    )
+    cols = st.columns(5)
+    cols[0].image(rgb_np, caption="Original Image", width="stretch")
+    cols[1].image(gt_mask, caption="Ground Truth Mask", width="stretch")
+    cols[2].image(result["ela"], caption="ELA Map", width="stretch")
+    cols[3].image(heatmap_rgb, caption="Probability Heatmap", width="stretch")
+    cols[4].image(result["overlay"], caption="Detected Overlay", width="stretch")
+else:
+    c1, c2, c3, c4 = st.columns(4)
+    c1.image(rgb_np, caption="Original Image", width="stretch")
+    c2.image(result["ela"], caption="ELA Map", width="stretch")
+    c3.image(heatmap_rgb, caption="Probability Heatmap", width="stretch")
+    c4.image(result["overlay"], caption="Detected Overlay", width="stretch")
 
-stem = uploaded_file.name.rsplit(".", 1)[0]
+stem = image_name.rsplit(".", 1)[0]
 mask_png = _array_to_png_bytes((result["mask"] * 255).astype(np.uint8))
 overlay_png = _array_to_png_bytes(result["overlay"])
 

@@ -1,5 +1,5 @@
 import io
-import re
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -12,9 +12,10 @@ from PIL import Image
 
 DEFAULT_MEAN = [0.485, 0.456, 0.406]
 DEFAULT_STD = [0.229, 0.224, 0.225]
-DEFAULT_IMG_SIZE = 384
 DEFAULT_ELA_QUALITY = 90
 DEFAULT_THRESHOLD = 0.5
+BASELINE_IMG_SIZE = 256
+RGB_ELA_IMG_SIZE = 384
 
 
 def compute_ela(
@@ -36,7 +37,7 @@ def compute_ela(
 
 def preprocess_image(
     rgb_np: np.ndarray,
-    img_size: int = DEFAULT_IMG_SIZE,
+    img_size: int = RGB_ELA_IMG_SIZE,
     ela_quality: int = DEFAULT_ELA_QUALITY,
     in_channels: int = 6,
     mean: Sequence[float] = DEFAULT_MEAN,
@@ -68,8 +69,7 @@ def preprocess_image(
         stacked = rgb_norm
 
     chw = np.transpose(stacked, (2, 0, 1)).astype(np.float32)
-    tensor = torch.from_numpy(chw).unsqueeze(0)
-    return tensor, ela
+    return torch.from_numpy(chw).unsqueeze(0), ela
 
 
 def _strip_module_prefix(state_dict: dict[str, Any]) -> dict[str, Any]:
@@ -78,81 +78,60 @@ def _strip_module_prefix(state_dict: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _infer_resnet_encoder(state_dict: dict[str, Any]) -> str:
-    layer_counts: list[int] = []
-    for stage in range(1, 5):
-        indices = {
-            int(m.group(1))
-            for k in state_dict
-            if (m := re.match(rf"^encoder\.layer{stage}\.(\d+)\.", k))
-        }
-        layer_counts.append(len(indices))
+def _resolve_checkpoint(
+    ckpt_path: Path, hf_repo: str | None = None, hf_filename: str | None = None
+) -> Path:
+    if ckpt_path.is_file():
+        return ckpt_path
 
-    has_bottleneck = any("conv3.weight" in k for k in state_dict)
-    counts = tuple(layer_counts)
-    if not has_bottleneck:
-        if counts == (2, 2, 2, 2):
-            return "resnet18"
-        if counts == (3, 4, 6, 3):
-            return "resnet34"
-    else:
-        if counts == (3, 4, 6, 3):
-            return "resnet50"
-        if counts == (3, 4, 23, 3):
-            return "resnet101"
-    return "resnet34"
+    repo_id = hf_repo or os.environ.get("VERIPIXEL_HF_REPO")
+    if repo_id:
+        from huggingface_hub import hf_hub_download  # noqa: PLC0415
+
+        filename = hf_filename or ckpt_path.name
+        ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+        downloaded = hf_hub_download(
+            repo_id=repo_id,
+            filename=filename,
+            local_dir=str(ckpt_path.parent),
+        )
+        return Path(downloaded)
+
+    raise FileNotFoundError(
+        f"Checkpoint not found at '{ckpt_path}'. "
+        "Place 'casia2_best_checkpoint.pth' inside 'models/', pass --ckpt, "
+        "or set VERIPIXEL_HF_REPO to auto-download from Hugging Face Hub."
+    )
 
 
-def _infer_model_spec(ckpt: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Extract normalized model config and state_dict from metadata or raw checkpoints."""
+def _extract_model_config(ckpt: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     if isinstance(ckpt, dict) and "model_state_dict" in ckpt:
         state_dict = _strip_module_prefix(ckpt["model_state_dict"])
-        has_unetpp_keys = any(
-            re.match(r"^decoder\.blocks\.x_\d+", k) for k in state_dict
-        )
-        has_flat_unet_keys = any(
-            re.match(r"^decoder\.blocks\.\d+\.", k) for k in state_dict
-        )
-        arch_name = ckpt.get("arch")
-        if arch_name is None:
-            arch_name = "Unet" if (has_flat_unet_keys and not has_unetpp_keys) else "UnetPlusPlus"
-
+        arch = ckpt.get("arch") or ckpt.get("architecture") or "UnetPlusPlus"
+        in_channels = int(ckpt.get("in_channels", 6))
+        default_size = RGB_ELA_IMG_SIZE if in_channels == 6 else BASELINE_IMG_SIZE
         config = {
-            "arch_name": arch_name,
-            "encoder_name": ckpt.get("encoder_name", "efficientnet-b3"),
-            "in_channels": int(ckpt.get("in_channels", 6)),
-            "img_size": int(ckpt.get("img_size", DEFAULT_IMG_SIZE)),
+            "arch_name": str(arch),
+            "encoder_name": str(ckpt.get("encoder_name", "efficientnet-b3")),
+            "in_channels": in_channels,
+            "img_size": int(ckpt.get("img_size", default_size)),
             "ela_quality": int(ckpt.get("ela_quality", DEFAULT_ELA_QUALITY)),
             "best_threshold": float(ckpt.get("best_threshold", DEFAULT_THRESHOLD)),
-            "mean": list(ckpt.get("mean", DEFAULT_MEAN)),
-            "std": list(ckpt.get("std", DEFAULT_STD)),
+            "mean": [float(v) for v in ckpt.get("mean", DEFAULT_MEAN)],
+            "std": [float(v) for v in ckpt.get("std", DEFAULT_STD)],
         }
         return config, state_dict
 
     if not isinstance(ckpt, dict):
         raise ValueError(f"Unsupported checkpoint payload type: {type(ckpt).__name__}")
 
+    # Raw state_dict matches the CASIA2 ResNet-34 U-Net baseline trained at 256x256.
     state_dict = _strip_module_prefix(ckpt)
-    has_unetpp_keys = any(
-        re.match(r"^decoder\.blocks\.x_\d+", k) for k in state_dict
-    )
-    arch_name = "UnetPlusPlus" if has_unetpp_keys else "Unet"
-
-    if "encoder._conv_stem.weight" in state_dict:
-        in_channels = int(state_dict["encoder._conv_stem.weight"].shape[1])
-        encoder_name = "efficientnet-b3"
-    elif "encoder.conv1.weight" in state_dict:
-        in_channels = int(state_dict["encoder.conv1.weight"].shape[1])
-        encoder_name = _infer_resnet_encoder(state_dict)
-    else:
-        in_channels = 3
-        encoder_name = "resnet34"
-
     config = {
-        "arch_name": arch_name,
-        "encoder_name": encoder_name,
-        "in_channels": in_channels,
-        "img_size": DEFAULT_IMG_SIZE,
+        "arch_name": "Unet",
+        "encoder_name": "resnet34",
+        "in_channels": 3,
+        "img_size": BASELINE_IMG_SIZE,
         "ela_quality": DEFAULT_ELA_QUALITY,
         "best_threshold": DEFAULT_THRESHOLD,
         "mean": list(DEFAULT_MEAN),
@@ -162,20 +141,18 @@ def _infer_model_spec(ckpt: Any) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 class TamperDetector:
-    """Loads a segmentation checkpoint and runs RGB(+ELA) forgery localization."""
+    """Loads a weights-only PyTorch checkpoint and runs forgery localization."""
 
-    def __init__(self, ckpt_path: str | Path = "models/casia2_best_checkpoint.pth") -> None:
-        self.ckpt_path = Path(ckpt_path)
-        if not self.ckpt_path.is_file():
-            raise FileNotFoundError(
-                f"Checkpoint not found at '{self.ckpt_path}'. "
-                "Place 'casia2_best_checkpoint.pth' inside the 'models/' directory "
-                "or pass --ckpt with a valid file path."
-            )
-
+    def __init__(
+        self,
+        ckpt_path: str | Path = "models/casia2_best_checkpoint.pth",
+        hf_repo: str | None = None,
+    ) -> None:
+        self.ckpt_path = _resolve_checkpoint(Path(ckpt_path), hf_repo=hf_repo)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        ckpt = torch.load(self.ckpt_path, map_location=self.device, weights_only=False)
-        config, state_dict = _infer_model_spec(ckpt)
+
+        ckpt = torch.load(self.ckpt_path, map_location=self.device, weights_only=True)
+        config, state_dict = _extract_model_config(ckpt)
 
         self.arch_name: str = config["arch_name"]
         self.encoder_name: str = config["encoder_name"]
