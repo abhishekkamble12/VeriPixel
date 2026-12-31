@@ -1,99 +1,137 @@
 # VeriPixel — Image Forgery Localization
 
+Locate manipulated regions in a photograph with a leakage-aware CASIA 2.0 PyTorch pipeline, pixel-level metrics, and a Streamlit demo.
+
+[![CI](https://github.com/abhishekkamble12/VeriPixel/actions/workflows/ci.yml/badge.svg)](https://github.com/abhishekkamble12/VeriPixel/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/abhishekkamble12/VeriPixel/blob/main/notebook.ipynb)
 [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/abhishekkamble12/VeriPixel/blob/main/notebook.ipynb)
 
-VeriPixel is an end-to-end PyTorch image manipulation localization project featuring a **leakage-free CASIA 2.0 training pipeline**, **pixel-level evaluation tools (IoU, Pixel F1, ROC-AUC)**, and a **Streamlit web application** with built-in Error Level Analysis (ELA) visualization.
+VeriPixel trains a segmentation model to predict a tamper mask, evaluates IoU / pixel F1 / ROC-AUC, and serves the checkpoint in a Streamlit app with Error Level Analysis (ELA) for visual inspection.
 
-> **Current Model Honesty Note:** The trained checkpoint currently included locally (`models/casia2_best_checkpoint.pth`) is the **3-channel RGB `Unet` (`resnet34`) baseline (`256×256`)** trained on CASIA 2.0 tampered pairs (`Test IoU: 0.2704`, `Test Pixel F1: 0.3218`). In this mode, the ELA map is computed in the UI for visual forensic inspection only. A full **6-channel RGB + ELA `UnetPlusPlus` (`efficientnet-b3`, `384×384`)** training pipeline is implemented in `scripts/train.py` and ready for GPU training and ablation.
+> **Honesty note.** The 3-channel RGB `Unet` (`resnet34`, `256×256`) baseline previously scored **test IoU 0.2704** and **test pixel F1 0.3218** on **731** CASIA 2.0 test images from the old pipeline. Those figures are historical. The current grouped-split pipeline (authentic images, native-resolution metrics, validation-tuned threshold) is implemented and smoke-tested, but a full Colab/Kaggle GPU re-run is still pending. No new full-dataset numbers are claimed here.
 
 ---
 
-## Results & Benchmark Summary
+## Pipeline
 
-### CASIA 2.0 Grouped-Split Experiments (`seed=42`, 0 group overlap)
+```mermaid
+flowchart LR
+    A[CASIA 2.0 Tp / Au] --> B[Match *_gt.png masks]
+    M[namtpham/casia2groundtruth] --> B
+    B --> C[Union-Find source groups]
+    C --> D[Train / val / test CSVs]
+    D --> E[RGB or RGB+ELA dataset]
+    E --> F[Train U-Net / U-Net++]
+    F --> G[Tune threshold on val]
+    G --> H[Native-resolution test metrics]
+    H --> I[Run folder + best_model]
+    I --> J[Streamlit / CLI / Docker]
+```
 
-| Model | Input | Resolution | Loss | CASIA2 Test IoU | CASIA2 Test Pixel F1 | Pixel AUC | Authentic FPR |
-| :--- | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
-| **`Unet` (`resnet34`)** *(current checkpoint)* | 3-ch RGB | `256×256` | `0.5 BCE + 0.5 Dice` | **0.2704** *(731 Tp)* | **0.3218** *(731 Tp)* | — | *Pending `Au` split* |
-| **`UnetPlusPlus` (`efficientnet-b3`)** | 6-ch RGB + ELA | `384×384` | `0.5 Focal + 0.5 Dice` | *Pending GPU run* | *Pending GPU run* | *Pending GPU run* | *Pending GPU run* |
-| **Cross-Dataset (Columbia / COVERAGE)** | Best checkpoint | `—` | Zero-shot eval | *Pending GPU run* | *Pending GPU run* | *Pending GPU run* | *Pending GPU run* |
+1. Discover `CASIA2/Tp`, `CASIA2/Au`, and `*_gt.png` masks.
+2. Group images that share a source photograph so they never leak across splits.
+3. Train a 3-channel RGB baseline or a 6-channel RGB+ELA model.
+4. Tune the decision threshold on validation data, then score the held-out test split at native resolution.
+5. Write a tidy run folder and optionally inspect the checkpoint in Streamlit.
 
-### Included 4-Sample Real CASIA 2.0 Verification (`demo_images/`)
+---
 
-Running `scripts/evaluate_folder.py --folder demo_images/samples --mask-dir demo_images/masks` on the 4 real CASIA2 sample pairs gives:
-- **Mean IoU:** `0.3528` | **Mean Pixel F1:** `0.4129` | **Mean Pixel ROC-AUC:** `0.8899`
+## Results
+
+Only numbers already present in this repository are shown. Each row names its source and sample size.
+
+| Source | Sample | IoU | Pixel F1 | Pixel ROC-AUC |
+| :--- | :--- | :---: | :---: | :---: |
+| Old 3-ch RGB `Unet`/`resnet34` pipeline | 731 CASIA 2.0 test images | **0.2704** | **0.3218** | — |
+| `scripts/evaluate_folder.py` on `demo_images/` | 4 real CASIA 2.0 pairs | 0.3528 | 0.4129 | 0.8899 |
+| Current grouped-split pipeline | Full CASIA 2.0 test split | *Pending full Colab run* | *Pending full Colab run* | *Pending full Colab run* |
+| 6-ch RGB+ELA `UnetPlusPlus` | Full CASIA 2.0 test split | *Pending full Colab run* | *Pending full Colab run* | *Pending full Colab run* |
+
+The 4-sample demo is a UI check, not a benchmark. The 731-image row is the old pipeline's reported test score.
 
 ![Demo Predictions and Failures](assets/demo_results.png)
 
----
-
-## Training Curves & Unseen Test Analysis
-
-### Baseline Training Curves (`Unet` + `resnet34`, 15 epochs)
+### Baseline training curves (`Unet` + `resnet34`, 15 epochs, old pipeline)
 
 ![Training Curves](assets/training_curves.png)
 
-### Qualitative Unseen Test Results & Honest Failure Cases (`731` CASIA2 Test Images)
+### Qualitative unseen test results (731 CASIA 2.0 test images, old pipeline)
 
 ![Unseen Test Predictions](assets/test_predictions.png)
 
-**What works vs. where the 3-channel RGB baseline fails:**
-- **Strong detections:** Distinct object splices with lighting/boundary contrast (`Test #197` IoU `0.833`, `Test #286` IoU `0.651`, `Test #683` IoU `0.642`, demo `nat00033_cha00086_11502` IoU `0.807` / F1 `0.893`).
-- **Failure Mode 1 — Small or scattered edits:** Multi-petal or tiny regions lose spatial detail at `256×256` (`demo` `pla00035_pla00033_10997` IoU `0.000`, `Test #522` IoU `0.000`, `Test #579` dark boundary IoU `0.000`).
-- **Failure Mode 2 — Same-source copy-move:** Blended texture from the same photograph (`demo` `pla00077_pla00077_11212` IoU `0.004`, `Test #598` IoU `0.000`) lacks strong RGB semantic boundaries.
-- **Failure Mode 3 — Smooth-region false alarms:** Because v1 trained solely on `CASIA2/Tp` without authentic (`Au`) zero-mask negatives, smooth textures (e.g., sky/paintings in `Test #522` and `Test #433`) can trigger false positives. Including `Au` images via `--au-dir` in `scripts/prepare_splits.py` directly addresses this.
+**What the RGB baseline gets right and wrong (from the existing README analysis):**
+- Distinct splices with lighting or boundary contrast can score well (`Test #197` IoU `0.833`, demo `nat00033_cha00086_11502` IoU `0.807` / F1 `0.893`).
+- Small or scattered edits lose detail at `256×256` (`pla00035_pla00033_10997` IoU `0.000`).
+- Same-source copy-move is hard (`pla00077_pla00077_11212` IoU `0.004`).
+- Training without authentic negatives encourages false positives on smooth regions. The current split builder includes `Au` images when they are present.
 
 ---
 
-## Project Structure
+## Quickstart
 
-```text
-VeriPixel/
-├── assets/
-│   ├── demo_results.png         # 4-sample CASIA2 prediction & failure comparison
-│   ├── test_predictions.png     # 8 unseen CASIA2 test-set predictions
-│   └── training_curves.png      # Baseline loss, IoU, and F1 curves
-├── core/
-│   ├── __init__.py
-│   ├── inference.py             # compute_ela, preprocess_image, weights_only=True TamperDetector
-│   ├── dataset.py, metrics.py, splits.py, training.py
-│   └── runs.py                  # run folders, runs_index.csv, run cards, best_model promotion
-├── demo_images/
-│   ├── samples/                 # 4 real CASIA2 sample images
-│   └── masks/                   # Matching *_gt.png ground-truth binary masks
-├── models/
-│   ├── casia2_best_checkpoint.pth  # Local weights (git-ignored)
-│   └── README.md                # Checkpoint schema & Hugging Face Hub auto-download guide
-├── notebook.ipynb               # Self-contained Colab/Kaggle/local training & evaluation notebook
-├── notebooks/
-│   └── casia2_experiments.ipynb # Original Colab exploration notebook
-├── scripts/
-│   ├── prepare_splits.py        # Leakage-free Union-Find grouped train/val/test CSV builder
-│   ├── train.py                 # Seeded PyTorch trainer (3ch RGB or 6ch RGB+ELA) + threshold tuning
-│   └── evaluate_folder.py       # CLI evaluator: IoU/F1/ROC-AUC (with GT) & flagged-area stats
-├── tests/
-│   ├── test_inference.py        # Pytest suite (ELA, shapes, weights_only security, mock inference, AUC)
-│   ├── test_splits.py           # Grouped split balance and filename-correction tests
-│   └── test_runs.py             # Run index, run card, checkpoint layout, and best-model promotion
-├── app.py                       # Streamlit web application
-├── requirements.txt             # Pinned Python dependencies
-├── .gitignore
-└── README.md
+### Notebook (Colab / Kaggle / local)
+
+The root [`notebook.ipynb`](notebook.ipynb) is the recommended end-to-end workflow.
+
+- **Colab:** open the notebook, enable a GPU, add Colab Secrets `KAGGLE_USERNAME` and `KAGGLE_KEY`. Drive mounts at `MyDrive/VeriPixel/`.
+- **Kaggle:** attach [casia dataset](https://www.kaggle.com/datasets/sophatvathana/casia-dataset), enable GPU and internet (needed to clone the mask repository). Outputs go to `/kaggle/working/VeriPixel/`.
+- **Local:** `jupyter notebook notebook.ipynb`, or set `VERIPIXEL_DATA_ROOT` to a folder with `CASIA2/Tp`, `CASIA2/Au`, and `*_gt.png` masks.
+- **Smoke test:** `SMOKE_TEST = True` or `VERIPIXEL_SMOKE_TEST=1`. CI generates a tiny synthetic CASIA-like set with `scripts/make_synthetic_data.py`.
+
+### CLI
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu  # optional CPU wheels
+pip install -r requirements.txt
+
+python scripts/prepare_splits.py \
+  --tp-dir path/to/CASIA2/Tp \
+  --mask-dir path/to/CASIA2.0_Groundtruth \
+  --au-dir path/to/CASIA2/Au \
+  --out-dir data/splits \
+  --seed 42
+
+python scripts/train.py \
+  --train-csv data/splits/train.csv \
+  --val-csv data/splits/val.csv \
+  --test-csv data/splits/test.csv \
+  --arch unet --encoder resnet34 --in-channels 3 --img-size 256 \
+  --loss bce_dice --epochs 15 --seed 42
+
+python scripts/evaluate_folder.py \
+  --folder demo_images/samples \
+  --mask-dir demo_images/masks
 ```
 
+### Streamlit
+
+```bash
+# Place weights at models/casia2_best_checkpoint.pth, or set VERIPIXEL_HF_REPO
+streamlit run app.py
+```
+
+Open `http://localhost:8501`, upload an image or pick a built-in CASIA 2.0 sample.
+
+### Docker
+
+```bash
+docker build -t veripixel .
+docker run --rm -p 8501:8501 \
+  -v "$PWD/models:/app/models" \
+  veripixel
+```
+
+Mount a checkpoint into `/app/models/casia2_best_checkpoint.pth`, or pass `-e VERIPIXEL_HF_REPO=<user>/<repo>`.
+
 ---
 
+## Results layout
 
-## Run the notebook
-
-The root notebook [`notebook.ipynb`](notebook.ipynb) is the recommended end-to-end workflow. It runs top to bottom on **Google Colab**, **Kaggle**, and locally, and imports the shared modules in `core/`.
-
-- **Colab:** open the notebook, enable a GPU, and add Colab Secrets `KAGGLE_USERNAME` and `KAGGLE_KEY` so CASIA 2.0 can be downloaded. Google Drive is mounted and outputs go under `MyDrive/VeriPixel/`.
-- **Kaggle:** import the notebook, attach the [casia dataset](https://www.kaggle.com/datasets/sophatvathana/casia-dataset), and enable a GPU and internet (internet is needed to clone the ground-truth masks). Outputs go under `/kaggle/working/VeriPixel/`, and the finished run folder is zipped into `/kaggle/working/` for download.
-- **Local:** run `jupyter notebook notebook.ipynb`, or set `VERIPIXEL_DATA_ROOT` to a folder containing `CASIA2/Tp`, `CASIA2/Au`, and the `*_gt.png` masks. Outputs go under `./outputs/VeriPixel/`.
-- **Smoke test:** set `SMOKE_TEST = True` or `VERIPIXEL_SMOKE_TEST=1` for a one-epoch run on a tiny subset. Smoke runs use a `_smoke` suffix and are never promoted to `best_model/`.
-- **Resume:** set `RESUME_FROM` (or `VERIPIXEL_RESUME`) to `checkpoints/last.pth`, the older `last_checkpoint.pth`, or the run folder.
+Each run writes:
 
 ```text
 VeriPixel/
@@ -109,104 +147,90 @@ VeriPixel/
   best_model/  # best.pth, model_card.md, metrics.json — updated only when a run beats the current test IoU
 ```
 
-`scripts/train.py --run-dir` writes the same layout. The Streamlit app loads `models/casia2_best_checkpoint.pth`, a run folder, `checkpoints/best.pth`, or `best_model/best.pth`.
+- **Colab:** `/content/drive/MyDrive/VeriPixel/`
+- **Kaggle:** `/kaggle/working/VeriPixel/` (the finished run is also zipped)
+- **Local / CLI:** `./outputs/VeriPixel/`
+
+Smoke runs use a `_smoke` suffix and are never promoted to `best_model/`. Resume from `checkpoints/last.pth`, the older `last_checkpoint.pth`, or the run folder.
+
+The Streamlit app loads `models/casia2_best_checkpoint.pth`, a run folder, `checkpoints/best.pth`, or `best_model/best.pth`.
+
+---
+
+## Project structure
+
+```text
+VeriPixel/
+├── app.py                       # Streamlit demo
+├── assets/                      # README figures from the old pipeline
+├── core/
+│   ├── data_setup.py            # clone / Kaggle / mask-extraction helpers
+│   ├── dataset.py               # CSV segmentation dataset (3-ch or 6-ch)
+│   ├── images.py                # EXIF-aware RGB loading shared by train and serve
+│   ├── inference.py             # ELA, preprocess, TamperDetector
+│   ├── metrics.py               # IoU, F1, tie-aware ROC-AUC
+│   ├── runs.py                  # run folders, index, promotion
+│   ├── splits.py                # CASIA discovery and grouped splits
+│   └── training.py              # train, threshold tune, evaluate
+├── demo_images/                 # 4 real CASIA 2.0 sample pairs
+├── models/                      # checkpoint notes + MODEL_CARD.md
+├── notebook.ipynb               # Colab / Kaggle / local workflow
+├── notebooks/casia2_experiments.ipynb
+├── scripts/
+│   ├── prepare_splits.py
+│   ├── train.py
+│   ├── evaluate_folder.py
+│   ├── make_synthetic_data.py   # tiny CASIA-like set for smoke tests
+│   └── run_notebook_smoke.py
+├── tests/
+├── Dockerfile
+├── requirements.txt
+├── requirements-dev.txt
+├── CITATION.cff
+├── LICENSE
+└── README.md
+```
+
+---
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest -q
+python scripts/make_synthetic_data.py --out data/synthetic_casia
+VERIPIXEL_SMOKE_TEST=1 VERIPIXEL_DATA_ROOT=data/synthetic_casia VERIPIXEL_SKIP_INSTALL=1 \
+  python scripts/run_notebook_smoke.py --data-root data/synthetic_casia
+```
+
+GitHub Actions runs Ruff, pytest, and the notebook smoke test on Python 3.10 and 3.11 with CPU PyTorch.
+
+---
+
+## Citation and acknowledgements
+
+Please cite this repository and the datasets it depends on. Machine-readable metadata is in [`CITATION.cff`](CITATION.cff).
+
+- Dong, Wang, and Tan. *CASIA Image Tampering Detection Evaluation Database.* IEEE ChinaSIP, 2013.
+- Pham, Lee, Kwon, and Park. *Hybrid Image-Retrieval Method for Image-Splicing Validation.* Symmetry, 2019. Masks: [namtpham/casia2groundtruth](https://github.com/namtpham/casia2groundtruth).
+
+**CASIA 2.0 images and ground-truth masks are not redistributed in this repository.** Download them from the original hosts and follow those terms. The four files in `demo_images/` are included only so the Streamlit demo and CLI evaluator can run without the full dataset.
+
+---
+
+## Limitations
+
+- ELA is weak on PNG, heavy recompression, and matching JPEG quality.
+- Resize to `256×256` / `384×384` drops small edits and high-frequency traces.
+- This is a portfolio / research demo, not a forensic or legal tool. See [`models/MODEL_CARD.md`](models/MODEL_CARD.md).
+- Checkpoints load with `torch.load(..., weights_only=True)`.
+
+## Roadmap
+
+- Full Colab/Kaggle GPU run of the grouped-split baseline and the 6-channel RGB+ELA model, then publish those metrics here.
+- Optional Hugging Face Spaces demo (needs the owner's Hugging Face account and a hosted checkpoint).
+- Cross-dataset zero-shot evaluation on Columbia / COVERAGE once the new checkpoint exists.
+- Stronger copy-move cues (for example noise residuals) as an ablation, reported only after a real run.
 
 The earlier exploration notebook remains at [`notebooks/casia2_experiments.ipynb`](notebooks/casia2_experiments.ipynb).
-
-## Setup
-
-### macOS / Linux
-
-```zsh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-### Windows (PowerShell)
-
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
----
-
-## Getting Weights & Running the App
-
-1. **Place weights locally** at `models/casia2_best_checkpoint.pth`, copy a promoted `outputs/VeriPixel/best_model/best.pth`, **or** set `VERIPIXEL_HF_REPO=<username>/<repo>` so `TamperDetector` auto-downloads the file via `huggingface_hub`.
-2. **Launch Streamlit:**
-   ```bash
-   streamlit run app.py
-   ```
-3. Open `http://localhost:8501`, upload an image (`.jpg`, `.jpeg`, `.png`, `.tif`, `.tiff`) **or select one of the built-in CASIA2 samples** in the sidebar to view ground-truth comparison alongside ELA, probability heatmap, overlay, and downloadable PNG exports.
-
----
-
-## Reproducible Training & Evaluation
-
-### 1. Build Leakage-Free Grouped Splits (`Tp` + `Au`)
-
-`scripts/prepare_splits.py` uses Union-Find connected components across CASIA2 source/target tokens (`Tp_*` and optional `Au_*`) so derived forgeries and their original source photos never split across train, val, and test:
-
-```bash
-python scripts/prepare_splits.py \
-  --tp-dir path/to/CASIA2/Tp \
-  --mask-dir path/to/CASIA2.0_Groundtruth \
-  --au-dir path/to/CASIA2/Au \
-  --out-dir data/splits \
-  --seed 42
-```
-
-### 2. Train Baseline (`3-ch RGB`) or Upgraded (`6-ch RGB + ELA`)
-
-```bash
-# Upgraded 6-channel RGB + ELA UnetPlusPlus (efficientnet-b3 @ 384x384)
-python scripts/train.py \
-  --train-csv data/splits/train.csv \
-  --val-csv data/splits/val.csv \
-  --test-csv data/splits/test.csv \
-  --arch unetplusplus \
-  --encoder efficientnet-b3 \
-  --in-channels 6 \
-  --img-size 384 \
-  --loss focal_dice \
-  --epochs 25 \
-  --batch-size 8 \
-  --seed 42 \
-  --out models/casia2_best_checkpoint.pth \
-  --run-dir outputs/VeriPixel/runs/2027-01-01_1530_ela
-```
-
-### 3. Evaluate With Ground Truth (`IoU`, `Pixel F1`, `ROC-AUC`)
-
-```bash
-# Evaluate the included 4 real CASIA2 sample pairs
-python scripts/evaluate_folder.py \
-  --folder demo_images/samples \
-  --mask-dir demo_images/masks
-
-# Or evaluate a full test CSV (including Authentic FPR if Au samples are present)
-python scripts/evaluate_folder.py --csv data/splits/test.csv --limit 0
-```
-
-### 4. Run Unit & Security Tests
-
-```bash
-pytest -v
-```
-
-Tests verify `compute_ela` bounds, missing-checkpoint handling, `torch.load(..., weights_only=True)` rejection of unsafe pickle payloads, `(1, 6, 384, 384)` preprocessing & normalization, mock 3-ch & 6-ch inference, `compute_pixel_auc`, grouped splits, and the run index / run card / best-model promotion helpers.
-
----
-
-## Technical Limitations & Deployment Notes
-
-- **When ELA fails:** ELA highlights differences in JPEG compression quantization residuals. It provides little signal on uncompressed PNGs, heavily recompressed images (such as WhatsApp/social media uploads), or splices saved at matching quality.
-- **Resizing trade-off:** Resizing inputs to `256×256` or `384×384` smooths high-frequency `8×8` DCT block artifacts and sensor noise; `compute_ela` runs at native resolution prior to resizing to preserve residual edges before downsampling.
-- **Security:** All checkpoints are loaded strictly via `torch.load(..., weights_only=True)`.
-- **Hugging Face Spaces / Docker:** Set `VERIPIXEL_HF_REPO` in Space variables/secrets and launch with:
-  ```bash
-  streamlit run app.py --server.address 0.0.0.0 --server.port 7860
-  ```

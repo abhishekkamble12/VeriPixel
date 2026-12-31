@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+data
+outputs
+runs
+notebook.ipynb
+notebooks
+assets
+tests
+scripts
+*.pth

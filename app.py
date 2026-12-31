@@ -1,12 +1,18 @@
+"""Streamlit demo for VeriPixel forgery localization."""
+
+from __future__ import annotations
+
 import io
 from pathlib import Path
 
 import cv2
 import numpy as np
 import streamlit as st
-from PIL import Image, ImageOps
+from PIL import Image
 
+from core.images import load_rgb_image
 from core.inference import TamperDetector
+from core.metrics import mask_iou_f1
 
 CKPT_CANDIDATES = (
     Path("models/casia2_best_checkpoint.pth"),
@@ -18,6 +24,7 @@ DEMO_MASKS_DIR = Path("demo_images/masks")
 
 
 def resolve_app_checkpoint() -> str:
+    """Return the first checkpoint path that exists, else the default models path."""
     for candidate in CKPT_CANDIDATES:
         if candidate.is_file() or candidate.is_dir():
             return str(candidate)
@@ -36,6 +43,7 @@ st.title("VeriPixel — Image Forgery Localization")
 
 @st.cache_resource
 def load_detector(ckpt_path: str) -> TamperDetector:
+    """Load and cache a ``TamperDetector`` for the Streamlit process."""
     return TamperDetector(ckpt_path)
 
 
@@ -119,12 +127,12 @@ image_name: str | None = None
 pil_img: Image.Image | None = None
 
 if uploaded_file is not None:
-    pil_img = ImageOps.exif_transpose(Image.open(uploaded_file)).convert("RGB")
+    pil_img = Image.fromarray(load_rgb_image(uploaded_file))
     image_name = uploaded_file.name
 elif selected_demo != "(None — use uploaded image)":
     demo_path = DEMO_SAMPLES_DIR / selected_demo
     if demo_path.is_file():
-        pil_img = ImageOps.exif_transpose(Image.open(demo_path)).convert("RGB")
+        pil_img = Image.fromarray(load_rgb_image(demo_path))
         image_name = demo_path.name
         gt_path = DEMO_MASKS_DIR / f"{demo_path.stem}_gt.png"
         if gt_path.is_file():
@@ -163,10 +171,7 @@ heatmap_rgb = _prob_to_heatmap_rgb(result["prob_map"])
 if gt_mask is not None:
     pred_bin = result["mask"].astype(np.float32)
     gt_bin = (gt_mask > 127).astype(np.float32)
-    inter = float((pred_bin * gt_bin).sum())
-    union = float(pred_bin.sum() + gt_bin.sum() - inter)
-    sample_iou = (inter + 1e-6) / (union + 1e-6)
-    sample_f1 = (2.0 * inter + 1e-6) / (float(pred_bin.sum() + gt_bin.sum()) + 1e-6)
+    sample_iou, sample_f1 = mask_iou_f1(pred_bin, gt_bin)
     st.caption(
         f"Ground-truth comparison (`{image_name}`): **IoU = {sample_iou:.4f}**, "
         f"**Pixel F1 = {sample_f1:.4f}**"

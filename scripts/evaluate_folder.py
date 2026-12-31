@@ -1,3 +1,7 @@
+"""Evaluate a VeriPixel checkpoint on a folder or split CSV."""
+
+from __future__ import annotations
+
 import argparse
 import csv
 import sys
@@ -5,19 +9,20 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from core.images import load_rgb_image  # noqa: E402
 from core.inference import TamperDetector  # noqa: E402
-from core.metrics import compute_pixel_auc  # noqa: E402,F401  (re-exported for tests)
+from core.metrics import compute_pixel_auc, mask_iou_f1  # noqa: E402
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 
 
 def collect_images(folder: Path, limit: int) -> list[Path]:
+    """Return image files under ``folder``, optionally truncated to ``limit``."""
     files = sorted(
         p
         for p in folder.rglob("*")
@@ -113,8 +118,7 @@ def main() -> int:
     auth_flagged_pcts: list[float] = []
 
     for img_path, mask_path, label in samples:
-        with Image.open(img_path) as img:
-            rgb_np = np.asarray(ImageOps.exif_transpose(img).convert("RGB"), dtype=np.uint8)
+        rgb_np = load_rgb_image(img_path)
         result = detector.predict(rgb_np, threshold=args.threshold)
         flagged_pcts.append(result["forged_pct"])
 
@@ -137,10 +141,7 @@ def main() -> int:
 
         if gt_mask is not None and gt_mask.sum() > 0:
             pred = result["mask"].astype(np.float32)
-            inter = float((pred * gt_mask).sum())
-            union = float(pred.sum() + gt_mask.sum() - inter)
-            iou = (inter + 1e-6) / (union + 1e-6)
-            f1 = (2.0 * inter + 1e-6) / (float(pred.sum() + gt_mask.sum()) + 1e-6)
+            iou, f1 = mask_iou_f1(pred, gt_mask)
             ious.append(iou)
             f1s.append(f1)
             auc = compute_pixel_auc(gt_mask, result["prob_map"])

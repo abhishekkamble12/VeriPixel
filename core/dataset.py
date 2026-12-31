@@ -11,13 +11,16 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+from core.images import binarize_mask, load_gray_mask, load_rgb_image
 from core.inference import DEFAULT_MEAN, DEFAULT_STD, compute_ela
 
 
 class SegmentationCSVDataset(Dataset):
     """Loads (image, mask, label) triples from a split CSV.
 
-    Authentic rows have an empty ```mask_path``` and receive an all-zero mask.
+    Authentic rows have an empty ``mask_path`` and receive an all-zero mask.
+    RGB pixels are loaded with EXIF orientation applied so training matches
+    ``TamperDetector.predict``.
     """
 
     def __init__(
@@ -43,20 +46,20 @@ class SegmentationCSVDataset(Dataset):
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, int]:
         row = self.rows[idx]
-        bgr = cv2.imread(row["image_path"])
-        if bgr is None:
-            raise FileNotFoundError(f"Unreadable image: {row['image_path']}")
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        rgb = load_rgb_image(row["image_path"])
 
         mask_path = row.get("mask_path", "").strip()
         if mask_path:
-            mask_raw = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
-            if mask_raw is None:
-                raise FileNotFoundError(f"Unreadable mask: {mask_path}")
-            mask = (mask_raw > 127).astype(np.float32)
+            mask_raw = load_gray_mask(mask_path)
+            if mask_raw.shape[:2] != rgb.shape[:2]:
+                raise ValueError(
+                    f"Mask {mask_path} shape {mask_raw.shape[:2]} != image {rgb.shape[:2]}"
+                )
+            mask = binarize_mask(mask_raw)
         else:
             mask = np.zeros(rgb.shape[:2], dtype=np.float32)
 
+        # ELA is computed at native resolution, then resized — same as inference.
         ela = compute_ela(rgb, quality=self.ela_quality) if self.in_channels == 6 else None
 
         rgb_r = cv2.resize(rgb, (self.img_size, self.img_size), interpolation=cv2.INTER_LINEAR)

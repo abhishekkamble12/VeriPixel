@@ -18,6 +18,8 @@ from xml.etree import ElementTree
 import cv2
 import numpy as np
 
+from core.images import load_rgb_image
+
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 
 CSV_FIELDS = [
@@ -36,6 +38,8 @@ _XLSX_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 
 class UnionFind:
+    """Disjoint-set forest used to group images that share a source photograph."""
+
     def __init__(self) -> None:
         self.parent: dict[str, str] = {}
 
@@ -84,7 +88,7 @@ def _read_xlsx_sheets(xlsx_path: Path) -> dict[str, list[dict[str, str]]]:
         if "xl/sharedStrings.xml" in names:
             root = ElementTree.fromstring(zf.read("xl/sharedStrings.xml"))
             for si in root.findall("m:si", _XLSX_NS):
-                shared.append("".join(t.text or "" for t in si.iter("{%s}t" % _XLSX_NS["m"])))
+                shared.append("".join(t.text or "" for t in si.iter(f"{{{_XLSX_NS['m']}}}t")))
 
         workbook = ElementTree.fromstring(zf.read("xl/workbook.xml"))
         rels = ElementTree.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
@@ -105,7 +109,7 @@ def _read_xlsx_sheets(xlsx_path: Path) -> dict[str, list[dict[str, str]]]:
                     if cell.get("t") == "s" and value != "":
                         value = shared[int(value)]
                     elif cell.get("t") == "inlineStr":
-                        value = "".join(t.text or "" for t in cell.iter("{%s}t" % _XLSX_NS["m"]))
+                        value = "".join(t.text or "" for t in cell.iter(f"{{{_XLSX_NS['m']}}}t"))
                     values[_column_letters(cell.get("r", ""))] = value.strip()
                 rows.append(values)
             sheets[sheet.get("name", target)] = rows
@@ -154,23 +158,50 @@ def _list_images(folder: Path) -> list[Path]:
     )
 
 
+def _is_casia1_path(folder: Path) -> bool:
+    """True when ``folder`` sits under a CASIA1 tree (not CASIA2)."""
+    text = str(folder).lower().replace("casia2", "")
+    return "casia1" in text
+
+
+def _casia_folder_rank(folder: Path) -> tuple[int, str]:
+    """Prefer CASIA2 paths, then generic paths, and visit CASIA1 last."""
+    text = str(folder).lower()
+    if "casia2" in text:
+        rank = 0
+    elif "casia1" in text:
+        rank = 2
+    else:
+        rank = 1
+    return rank, text
+
+
 def find_casia_dirs(root: str | Path) -> dict[str, Path | None]:
-    """Locate CASIA2 ```Tp```/```Au``` folders and a ground-truth mask folder under ```root```."""
+    """Locate CASIA2 ``Tp``/``Au`` folders and a ground-truth mask folder under ``root``.
+
+    Kaggle's ``sophatvathana/casia-dataset`` ships both CASIA1 and CASIA2, and
+    directory walk order is not stable. Candidates are ranked so CASIA2 is
+    chosen even when a CASIA1 ``Au`` folder is visited first.
+    """
     root = Path(root)
     found: dict[str, Path | None] = {"tp_dir": None, "au_dir": None, "mask_dir": None}
     if not root.exists():
         return found
 
     candidates = [root] + [p for p in root.rglob("*") if p.is_dir() and "__MACOSX" not in p.parts]
+    candidates.sort(key=_casia_folder_rank)
     for folder in candidates:
         name = folder.name.lower()
-        in_casia1 = "casia1" in str(folder).lower().replace("casia2", "")
-        if name == "tp" and found["tp_dir"] is None and not in_casia1:
+        if _is_casia1_path(folder):
+            continue
+        if name == "tp" and found["tp_dir"] is None:
             found["tp_dir"] = folder
-        elif name == "au" and found["au_dir"] is None and not in_casia1:
+        elif name == "au" and found["au_dir"] is None:
             found["au_dir"] = folder
     if found["tp_dir"] is None:
         for folder in candidates:
+            if _is_casia1_path(folder):
+                continue
             files = [p for p in folder.glob("*") if p.is_file()]
             if any(p.name.lower().startswith("tp_") for p in files) and not any(
                 p.name.lower().endswith("_gt.png") for p in files
@@ -184,6 +215,33 @@ def find_casia_dirs(root: str | Path) -> dict[str, Path | None]:
         if count > best_count:
             best_count, found["mask_dir"] = count, folder
     return found
+
+
+def find_kaggle_casia_root(inputs: str | Path) -> Path:
+    """Pick the attached Kaggle dataset that contains CASIA2 tampered images.
+
+    Prefers a folder whose name contains ``casia`` so an unrelated dataset with
+    a ``Tp`` directory is not selected first.
+    """
+    inputs = Path(inputs)
+    if not inputs.is_dir():
+        raise FileNotFoundError(f"Kaggle input directory not found: {inputs}")
+    attached = [p for p in inputs.iterdir() if p.is_dir()]
+    attached.sort(key=lambda p: (0 if "casia" in p.name.lower() else 1, p.name.lower()))
+    for candidate in attached:
+        dirs = find_casia_dirs(candidate)
+        if dirs["tp_dir"] is not None:
+            return candidate
+        # Newer Kaggle mounts nest datasets under /kaggle/input/datasets/<owner>/<slug>.
+        if candidate.name.lower() == "datasets":
+            nested = find_casia_dirs(candidate)
+            if nested["tp_dir"] is not None:
+                return candidate
+    raise FileNotFoundError(
+        "No CASIA dataset found under "
+        f"{inputs}. Use 'Add Input' to attach "
+        "https://www.kaggle.com/datasets/sophatvathana/casia-dataset and rerun."
+    )
 
 
 def build_records(
@@ -233,9 +291,13 @@ def build_records(
             stats["unmatched_tp"] += 1
             continue
 
-        img = cv2.imread(str(img_path))
+        try:
+            img = load_rgb_image(img_path)
+        except Exception:
+            stats["corrupted"] += 1
+            continue
         mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
-        if img is None or mask is None:
+        if mask is None:
             stats["corrupted"] += 1
             continue
 
@@ -278,8 +340,9 @@ def build_records(
         au_files = _list_images(Path(au_dir))
         stats["au_found"] = len(au_files)
         for img_path in au_files:
-            img = cv2.imread(str(img_path))
-            if img is None:
+            try:
+                img = load_rgb_image(img_path)
+            except Exception:
                 stats["corrupted"] += 1
                 continue
             h_img, w_img = img.shape[:2]
@@ -362,6 +425,7 @@ def split_by_group(
 
 
 def assert_no_group_overlap(*splits: list[dict[str, object]]) -> None:
+    """Raise ``AssertionError`` if any source group appears in more than one split."""
     sets = [{str(r["source_group"]) for r in split} for split in splits]
     for i in range(len(sets)):
         for j in range(i + 1, len(sets)):
@@ -405,6 +469,7 @@ def balance_report(
 
 
 def format_balance_report(report: dict[str, object]) -> str:
+    """Render ``balance_report`` as a fixed-width text table."""
     lines = ["split   count   share  target    dev  tampered  authentic  groups"]
     splits = report["splits"]
     assert isinstance(splits, dict)
@@ -421,6 +486,7 @@ def format_balance_report(report: dict[str, object]) -> str:
 
 
 def write_csv(path: Path, rows: list[dict[str, object]]) -> None:
+    """Write split rows using the canonical VeriPixel CSV schema."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
@@ -429,22 +495,44 @@ def write_csv(path: Path, rows: list[dict[str, object]]) -> None:
 
 
 def read_csv(path: str | Path) -> list[dict[str, str]]:
+    """Read a split CSV into a list of row dicts."""
     with Path(path).open("r", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
 def subsample_groups(rows: list[dict[str, str]], max_samples: int, seed: int) -> list[dict[str, str]]:
-    """Keep whole groups until roughly ```max_samples``` rows (smoke tests)."""
+    """Keep whole groups until roughly ``max_samples`` rows (smoke tests).
+
+    Tampered and authentic groups are interleaved so a tiny smoke split still
+    contains both classes when the parent split does.
+    """
     if max_samples <= 0 or len(rows) <= max_samples:
         return list(rows)
     grouped: dict[str, list[dict[str, str]]] = defaultdict(list)
     for row in rows:
         grouped[row["source_group"]].append(row)
-    groups = sorted(grouped)
-    random.Random(seed).shuffle(groups)
+
+    tampered_groups: list[str] = []
+    authentic_groups: list[str] = []
+    for group, members in grouped.items():
+        if any(str(r.get("label", "1")) == "1" for r in members):
+            tampered_groups.append(group)
+        else:
+            authentic_groups.append(group)
+
+    rng = random.Random(seed)
+    rng.shuffle(tampered_groups)
+    rng.shuffle(authentic_groups)
+    ordered: list[str] = []
+    while tampered_groups or authentic_groups:
+        if tampered_groups:
+            ordered.append(tampered_groups.pop())
+        if authentic_groups:
+            ordered.append(authentic_groups.pop())
+
     kept: list[dict[str, str]] = []
-    for g in groups:
+    for group in ordered:
         if len(kept) >= max_samples:
             break
-        kept.extend(grouped[g])
+        kept.extend(grouped[group])
     return kept

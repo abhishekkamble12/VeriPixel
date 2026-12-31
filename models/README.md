@@ -1,5 +1,7 @@
 # VeriPixel Model Checkpoints
 
+See [`MODEL_CARD.md`](MODEL_CARD.md) for intended use, data, metrics, limitations, and ethics.
+
 Place your trained PyTorch checkpoint at:
 
 ```text

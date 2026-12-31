@@ -149,6 +149,7 @@ def unique_run_dir(runs_root: Path, run_name: str) -> Path:
 
 
 def model_tag_from_config(cfg: dict[str, Any]) -> str:
+    """Return the short run-name tag (``baseline``, ``ela``, or ``cfg['model']``)."""
     if cfg.get("model"):
         return str(cfg["model"])
     if int(cfg.get("in_channels", 3)) == 6:
@@ -177,6 +178,7 @@ def resolve_run_dir(path: str | Path) -> Path:
 
 
 def find_checkpoint(run_or_file: str | Path, candidates: tuple[Path, ...]) -> Path | None:
+    """Return the first existing checkpoint among ``candidates``."""
     path = Path(run_or_file)
     if path.is_file():
         return path
@@ -197,10 +199,12 @@ def find_checkpoint(run_or_file: str | Path, candidates: tuple[Path, ...]) -> Pa
 
 
 def find_best_checkpoint(run_or_file: str | Path) -> Path | None:
+    """Locate ``best.pth`` / ``best_checkpoint.pth`` under a run folder or file."""
     return find_checkpoint(run_or_file, BEST_CKPT_CANDIDATES)
 
 
 def find_last_checkpoint(run_or_file: str | Path) -> Path | None:
+    """Locate ``last.pth`` / ``last_checkpoint.pth`` under a run folder or file."""
     return find_checkpoint(run_or_file, LAST_CKPT_CANDIDATES)
 
 
@@ -254,6 +258,7 @@ def create_run(
 
 
 def git_commit(repo_root: str | Path | None = None) -> str:
+    """Return ``git rev-parse HEAD``, or ``unknown`` when git is unavailable."""
     cwd = str(repo_root) if repo_root is not None else None
     try:
         result = subprocess.run(
@@ -271,6 +276,7 @@ def git_commit(repo_root: str | Path | None = None) -> str:
 
 
 def detect_gpu_name() -> str:
+    """Return the CUDA device name, or ``cpu`` when no GPU is visible."""
     try:
         import torch
 
@@ -290,6 +296,7 @@ def _csv_value(value: Any) -> str:
 
 
 def read_run_index(index_path: str | Path) -> list[dict[str, str]]:
+    """Read ``runs_index.csv``, or return an empty list when the file is missing."""
     path = Path(index_path)
     if not path.is_file():
         return []
@@ -415,6 +422,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def current_best_iou(best_model_dir: str | Path) -> float | None:
+    """Read the promoted model's test IoU, if ``metrics.json`` exists."""
     metrics_path = Path(best_model_dir) / "metrics.json"
     data = _read_json(metrics_path)
     value = data.get("test_iou", data.get("iou"))
@@ -469,7 +477,7 @@ def promote_best_model(
         f"- **Test AUC:** {_fmt_metric((metrics or {}).get('test_auc', (metrics or {}).get('auc')))}",
         f"- **Threshold:** {_fmt_metric((metrics or {}).get('threshold'))}",
         f"- **Source run:** `{run.run_dir}`",
-        f"- **Checkpoint:** `best_model/best.pth`",
+        "- **Checkpoint:** `best_model/best.pth`",
         "",
         "This folder is updated only when a non-smoke run beats the previous test IoU.",
         "",
@@ -492,6 +500,7 @@ def zip_run_folder(run_dir: str | Path, dest_dir: str | Path) -> Path:
 
 
 def split_sizes_from_dir(splits_dir: str | Path) -> dict[str, int]:
+    """Count data rows in ``train/val/test/metadata.csv`` when those files exist."""
     splits_dir = Path(splits_dir)
     sizes: dict[str, int] = {}
     for name in ("train", "val", "test", "metadata"):
