@@ -43,5 +43,6 @@ jobs:
           VERIPIXEL_SKIP_INSTALL: "1"
           MPLBACKEND: Agg
         run: |
+          python -m ipykernel install --user --name python3
           python scripts/make_synthetic_data.py --out data/synthetic_casia --groups 12 --image-size 64
           python scripts/run_notebook_smoke.py --data-root data/synthetic_casia --timeout 480
