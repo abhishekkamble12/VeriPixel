@@ -1,0 +1,8 @@
+# Development, lint, test, and notebook-smoke dependencies.
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.8
+nbclient==0.10.4
+nbformat==5.11.1
+ipykernel==6.31.0
+jupyter-core>=5.7

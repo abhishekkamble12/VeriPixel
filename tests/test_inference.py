@@ -52,7 +52,7 @@ def test_weights_only_blocks_unsafe_pickle_checkpoint(tmp_path: Path) -> None:
     with bad_ckpt.open("wb") as f:
         pickle.dump(_UnsafePayload(), f)
 
-    with pytest.raises(Exception):
+    with pytest.raises((pickle.UnpicklingError, RuntimeError, ValueError)):
         TamperDetector(bad_ckpt)
 
 

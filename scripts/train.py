@@ -1,5 +1,7 @@
 """Train a VeriPixel forgery localization model (CLI wrapper around core.training)."""
 
+from __future__ import annotations
+
 import argparse
 import shutil
 import sys
@@ -130,8 +132,10 @@ def main() -> int:
         paths = save_evaluation(evaluation, run.metrics_dir, prefix="test")
         test_metrics = evaluation["summary"]
         s = evaluation["summary"]
-        fmt = lambda v: "n/a" if v is None else f"{v:.4f}"  # noqa: E731
-        print(f"Test IoU: {fmt(s['iou'])} | Test F1: {fmt(s['f1'])} | Test AUC: {fmt(s['auc'])}")
+        def _fmt(value: float | None) -> str:
+            return "n/a" if value is None else f"{value:.4f}"
+
+        print(f"Test IoU: {_fmt(s['iou'])} | Test F1: {_fmt(s['f1'])} | Test AUC: {_fmt(s['auc'])}")
         print(f"Saved test metrics to {paths['metrics_json']} and {paths['per_image_csv']}")
 
     finished = finalize_run(

@@ -1,0 +1,43 @@
+cff-version: 1.2.0
+title: VeriPixel
+message: If you use this software, please cite it and the datasets listed below.
+type: software
+authors:
+  - family-names: Kamble
+    given-names: Abhishek
+license: MIT
+repository-code: https://github.com/abhishekkamble12/VeriPixel
+abstract: >-
+  PyTorch image forgery localization on CASIA 2.0 with leakage-aware splits,
+  pixel-level metrics, and a Streamlit demo. CASIA 2.0 images and ground-truth
+  masks are not redistributed in this repository.
+references:
+  - type: conference-paper
+    authors:
+      - family-names: Dong
+        given-names: Jing
+      - family-names: Wang
+        given-names: Wei
+      - family-names: Tan
+        given-names: Tieniu
+    title: CASIA Image Tampering Detection Evaluation Database
+    conference:
+      name: IEEE China Summit and International Conference on Signal and Information Processing (ChinaSIP)
+    year: 2013
+  - type: article
+    authors:
+      - family-names: Pham
+        given-names: Nam Thanh
+      - family-names: Lee
+        given-names: Jong-Weon
+      - family-names: Kwon
+        given-names: Goo-Rak
+      - family-names: Park
+        given-names: Chun-Su
+    title: Hybrid Image-Retrieval Method for Image-Splicing Validation
+    journal: Symmetry
+    year: 2019
+    volume: 11
+    issue: 1
+    doi: 10.3390/sym11010083
+    url: https://github.com/namtpham/casia2groundtruth

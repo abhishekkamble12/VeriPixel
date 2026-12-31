@@ -1,3 +1,5 @@
+"""VeriPixel core: splits, datasets, training, metrics, inference, and run layout."""
+
 from .inference import (
     DEFAULT_MEAN,
     DEFAULT_STD,

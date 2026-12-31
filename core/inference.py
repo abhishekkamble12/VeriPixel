@@ -1,3 +1,7 @@
+"""ELA preprocessing, checkpoint loading, and forgery-localization inference."""
+
+from __future__ import annotations
+
 import io
 import os
 from collections.abc import Sequence
@@ -73,9 +77,18 @@ def preprocess_image(
 
 
 def _strip_module_prefix(state_dict: dict[str, Any]) -> dict[str, Any]:
+    """Drop a leading ``module.`` prefix left by ``DataParallel`` checkpoints."""
     return {
         (k[7:] if k.startswith("module.") else k): v for k, v in state_dict.items()
     }
+
+
+def normalize_arch_name(arch: str) -> str:
+    """Map CLI / checkpoint architecture strings onto ``Unet`` or ``UnetPlusPlus``."""
+    key = str(arch).strip().lower().replace("-", "").replace("_", "")
+    if key in {"unetplusplus", "unetpp", "unet++"}:
+        return "UnetPlusPlus"
+    return "Unet"
 
 
 _CHECKPOINT_DIR_CANDIDATES = (
@@ -131,7 +144,7 @@ def _extract_model_config(ckpt: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         in_channels = int(ckpt.get("in_channels", 6))
         default_size = RGB_ELA_IMG_SIZE if in_channels == 6 else BASELINE_IMG_SIZE
         config = {
-            "arch_name": str(arch),
+            "arch_name": normalize_arch_name(str(arch)),
             "encoder_name": str(ckpt.get("encoder_name", "efficientnet-b3")),
             "in_channels": in_channels,
             "img_size": int(ckpt.get("img_size", default_size)),
@@ -183,6 +196,7 @@ class TamperDetector:
         self.mean: list[float] = config["mean"]
         self.std: list[float] = config["std"]
 
+        self.arch_name = normalize_arch_name(self.arch_name)
         model_cls = smp.UnetPlusPlus if self.arch_name == "UnetPlusPlus" else smp.Unet
         self.model = model_cls(
             encoder_name=self.encoder_name,
@@ -197,6 +211,11 @@ class TamperDetector:
     def predict(
         self, rgb_np: np.ndarray, threshold: float | None = None
     ) -> dict[str, Any]:
+        """Run localization on an RGB image and return maps at native resolution.
+
+        The binary mask uses ``prob >= threshold`` (checkpoint ``best_threshold``
+        when ``threshold`` is omitted), matching ``evaluate_split``.
+        """
         if rgb_np.ndim != 3 or rgb_np.shape[2] != 3:
             raise ValueError(
                 f"Expected RGB image with shape (H, W, 3), got {rgb_np.shape}"

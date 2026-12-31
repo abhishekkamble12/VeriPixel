@@ -22,8 +22,9 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from core.dataset import SegmentationCSVDataset
+from core.images import binarize_mask, load_aligned_mask
 from core.inference import DEFAULT_MEAN, DEFAULT_STD
-from core.metrics import compute_batch_metrics, compute_pixel_auc, mask_iou_f1
+from core.metrics import compute_pixel_auc, mask_iou_f1, per_image_iou_f1
 from core.runs import checkpoint_write_paths, find_best_checkpoint, find_last_checkpoint
 
 MODEL_PRESETS: dict[str, dict[str, Any]] = {
@@ -47,6 +48,8 @@ THRESHOLD_GRID = [round(0.20 + 0.05 * i, 2) for i in range(13)]
 
 
 def seed_everything(seed: int) -> None:
+    """Seed Python, NumPy, and PyTorch RNGs for reproducible runs."""
+    os.environ["PYTHONHASHSEED"] = str(seed)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -56,6 +59,8 @@ def seed_everything(seed: int) -> None:
 
 
 def seed_worker(worker_id: int) -> None:
+    """Seed NumPy and ``random`` inside a DataLoader worker."""
+    del worker_id
     worker_seed = torch.initial_seed() % 2**32
     np.random.seed(worker_seed)
     random.seed(worker_seed)
@@ -64,7 +69,9 @@ def seed_worker(worker_id: int) -> None:
 def build_model(
     arch: str, encoder: str, in_channels: int, encoder_weights: str | None = "imagenet"
 ) -> nn.Module:
-    model_cls = smp.UnetPlusPlus if arch == "unetplusplus" else smp.Unet
+    """Build a segmentation model. ``encoder_weights=None`` skips ImageNet download."""
+    key = arch.strip().lower()
+    model_cls = smp.UnetPlusPlus if key in {"unetplusplus", "unetpp"} else smp.Unet
     return model_cls(
         encoder_name=encoder,
         encoder_weights=encoder_weights,
@@ -74,7 +81,9 @@ def build_model(
 
 
 def arch_label(arch: str) -> str:
-    return "UnetPlusPlus" if arch == "unetplusplus" else "Unet"
+    """Return the checkpoint architecture label for ``arch``."""
+    key = arch.strip().lower()
+    return "UnetPlusPlus" if key in {"unetplusplus", "unetpp"} else "Unet"
 
 
 def atomic_save(obj: Any, path: str | Path) -> None:
@@ -87,6 +96,7 @@ def atomic_save(obj: Any, path: str | Path) -> None:
 
 
 def write_json(obj: Any, path: str | Path) -> None:
+    """Atomically write ``obj`` as indented JSON."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -106,6 +116,7 @@ def make_loader(
     seed: int,
     pin_memory: bool,
 ) -> tuple[SegmentationCSVDataset, DataLoader]:
+    """Build a dataset and a seeded DataLoader for one split CSV."""
     ds = SegmentationCSVDataset(csv_path, img_size, in_channels, ela_quality, augment=augment)
     generator = torch.Generator()
     generator.manual_seed(seed)
@@ -165,6 +176,7 @@ def train_model(
     seed_everything(int(cfg["seed"]))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp = device.type == "cuda"
+    amp_device = "cuda" if use_amp else "cpu"
     log(f"Device: {device} | AMP: {use_amp}")
 
     _, train_loader = make_loader(
@@ -193,7 +205,7 @@ def train_model(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=max(int(cfg["epochs"]), 1), eta_min=1e-6
     )
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    scaler = torch.amp.GradScaler(amp_device, enabled=use_amp)
 
     start_epoch = 1
     best_val_iou = -1.0
@@ -227,33 +239,40 @@ def train_model(
     epochs = int(cfg["epochs"])
     for epoch in range(start_epoch, epochs + 1):
         model.train()
-        train_loss = 0.0
+        train_loss_sum, train_n = 0.0, 0
         for x, y, _ in train_loader:
             x, y = x.to(device), y.to(device)
             optimizer.zero_grad()
-            with torch.amp.autocast("cuda", enabled=use_amp):
+            with torch.amp.autocast(amp_device, enabled=use_amp):
                 loss = criterion(model(x), y)
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
-            train_loss += float(loss.item())
-        train_loss /= max(len(train_loader), 1)
+            train_loss_sum += float(loss.item()) * int(x.size(0))
+            train_n += int(x.size(0))
+        train_loss = train_loss_sum / max(train_n, 1)
 
         model.eval()
-        val_loss, val_iou, val_dice = 0.0, 0.0, 0.0
+        val_loss_sum, val_loss_n = 0.0, 0
+        tampered_ious: list[float] = []
+        tampered_dices: list[float] = []
         with torch.no_grad():
-            for x, y, _ in val_loader:
+            for x, y, labels in val_loader:
                 x, y = x.to(device), y.to(device)
-                with torch.amp.autocast("cuda", enabled=use_amp):
+                with torch.amp.autocast(amp_device, enabled=use_amp):
                     logits = model(x)
-                    val_loss += float(criterion(logits, y).item())
-                iou, dice = compute_batch_metrics(logits.float(), y)
-                val_iou += iou
-                val_dice += dice
-        n_val = max(len(val_loader), 1)
-        val_loss /= n_val
-        val_iou /= n_val
-        val_dice /= n_val
+                    batch_loss = criterion(logits, y)
+                val_loss_sum += float(batch_loss.item()) * int(x.size(0))
+                val_loss_n += int(x.size(0))
+                iou_vec, dice_vec = per_image_iou_f1(logits.float(), y)
+                for i, label in enumerate(labels.tolist()):
+                    if int(label) == 1:
+                        tampered_ious.append(float(iou_vec[i].item()))
+                        tampered_dices.append(float(dice_vec[i].item()))
+        val_loss = val_loss_sum / max(val_loss_n, 1)
+        # Tampered-only means: authentic empty masks otherwise score ~1.0 IoU.
+        val_iou = float(np.mean(tampered_ious)) if tampered_ious else 0.0
+        val_dice = float(np.mean(tampered_dices)) if tampered_dices else 0.0
         lr_now = float(optimizer.param_groups[0]["lr"])
         scheduler.step()
 
@@ -314,16 +333,22 @@ def train_model(
     }
 
 
-def _predict_probs(model: nn.Module, loader: DataLoader, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-    probs_all, masks_all = [], []
+def _predict_probs(
+    model: nn.Module, loader: DataLoader, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    probs_all, masks_all, labels_all = [], [], []
     use_amp = device.type == "cuda"
+    amp_device = "cuda" if use_amp else "cpu"
     with torch.no_grad():
-        for x, y, _ in loader:
-            with torch.amp.autocast("cuda", enabled=use_amp):
+        for x, y, labels in loader:
+            with torch.amp.autocast(amp_device, enabled=use_amp):
                 probs = torch.sigmoid(model(x.to(device)))
             probs_all.append(probs.float().cpu())
             masks_all.append(y)
-    return torch.cat(probs_all), torch.cat(masks_all)
+            labels_all.append(labels)
+    if not probs_all:
+        raise RuntimeError("Cannot predict on an empty DataLoader")
+    return torch.cat(probs_all), torch.cat(masks_all), torch.cat(labels_all)
 
 
 def tune_threshold(
@@ -333,7 +358,7 @@ def tune_threshold(
     thresholds: list[float] | None = None,
     log: Any = print,
 ) -> dict[str, Any]:
-    """Pick the threshold with the best mean IoU on the validation split of this model."""
+    """Pick the threshold with the best tampered-only mean IoU on validation."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt = torch.load(checkpoint_path, map_location=device, weights_only=True)
     model = build_model(cfg["arch"], cfg["encoder"], cfg["in_channels"], encoder_weights=None).to(device)
@@ -344,12 +369,16 @@ def tune_threshold(
         val_csv, int(ckpt["img_size"]), int(ckpt["in_channels"]), int(ckpt["ela_quality"]),
         cfg["batch_size"], False, cfg["num_workers"], False, cfg["seed"], device.type == "cuda",
     )
-    probs, masks = _predict_probs(model, val_loader, device)
+    probs, masks, labels = _predict_probs(model, val_loader, device)
+    tampered = labels.reshape(-1) == 1
+    if bool(tampered.any()):
+        probs = probs[tampered]
+        masks = masks[tampered]
 
     curve = []
     best_t, best_iou = 0.5, -1.0
     for t in thresholds or THRESHOLD_GRID:
-        preds = (probs > t).float()
+        preds = (probs >= t).float()
         inter = (preds * masks).sum(dim=(1, 2, 3))
         union = preds.sum(dim=(1, 2, 3)) + masks.sum(dim=(1, 2, 3)) - inter
         iou = float(((inter + 1e-6) / (union + 1e-6)).mean().item())
@@ -394,11 +423,12 @@ def evaluate_split(
         False, cfg["num_workers"], False, cfg["seed"], device.type == "cuda",
     )
     use_amp = device.type == "cuda"
+    amp_device = "cuda" if use_amp else "cpu"
     rows: list[dict[str, Any]] = []
     index = 0
     with torch.no_grad():
         for x, _, labels in loader:
-            with torch.amp.autocast("cuda", enabled=use_amp):
+            with torch.amp.autocast(amp_device, enabled=use_amp):
                 probs = torch.sigmoid(model(x.to(device)))
             probs = probs.float().cpu().numpy()[:, 0]
             for b in range(probs.shape[0]):
@@ -411,7 +441,9 @@ def evaluate_split(
                 label = int(labels[b])
                 mask_path = meta.get("mask_path", "").strip()
                 if label == 1 and mask_path:
-                    gt = (cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE) > 127).astype(np.float32)
+                    gt = binarize_mask(load_aligned_mask(mask_path, meta["image_path"]))
+                    if gt.shape[:2] != (h, w):
+                        gt = cv2.resize(gt, (w, h), interpolation=cv2.INTER_NEAREST)
                 else:
                     gt = np.zeros((h, w), dtype=np.float32)
                 flagged_pct = float(pred.mean() * 100.0)

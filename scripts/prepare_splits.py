@@ -1,5 +1,7 @@
 """Build leakage-free, balanced grouped train/val/test CSV splits for CASIA 2.0."""
 
+from __future__ import annotations
+
 import argparse
 import sys
 from pathlib import Path
@@ -9,6 +11,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core.splits import (  # noqa: E402
+    IMAGE_EXTENSIONS,
     balance_report,
     build_records,
     format_balance_report,
@@ -17,9 +20,15 @@ from core.splits import (  # noqa: E402
     split_by_group,
     write_csv,
 )
+from core.splits import UnionFind as _UnionFind  # noqa: E402
+from core.splits import extract_casia_tokens as _extract_casia_tokens  # noqa: E402
 
 # Re-exported for backward compatibility with earlier imports from this script.
-from core.splits import IMAGE_EXTENSIONS, UnionFind as _UnionFind, extract_casia_tokens as _extract_casia_tokens  # noqa: E402,F401
+__all__ = [
+    "IMAGE_EXTENSIONS",
+    "_UnionFind",
+    "_extract_casia_tokens",
+]
 
 
 def main() -> int:

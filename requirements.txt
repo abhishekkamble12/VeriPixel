@@ -1,9 +1,14 @@
-streamlit==1.69.0
-torch==2.16.0
-torchvision==0.29.2
+# Runtime dependencies for training, evaluation, the notebook, and the Streamlit app.
+# torch/torchvision stay loosely pinned so Colab and Kaggle can keep their
+# platform builds. Other packages are pinned to versions that install on
+# CPython 3.10–3.13. Streamlit 1.66+ and Pillow 13 require Python 3.11+, so
+# these pins stay on the last 3.10-compatible releases.
+streamlit==1.65.0
+torch>=2.2.0
+torchvision>=0.17.0
 segmentation-models-pytorch==0.6.0
 opencv-python-headless==5.1.0.95
-pillow==13.0.0
-numpy==2.6.0
-huggingface-hub==2.8.0
-pytest==9.2.0
+pillow==12.3.0
+numpy>=2.0.0,<3
+huggingface-hub>=0.23.0
+matplotlib==3.10.0

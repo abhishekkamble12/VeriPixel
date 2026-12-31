@@ -1,0 +1,30 @@
+[project]
+name = "veripixel"
+version = "1.0.0"
+description = "CASIA 2.0 image forgery localization with a leakage-aware PyTorch pipeline and Streamlit demo."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Abhishek Kamble" }]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-exclude = [
+    "notebook.ipynb",
+    "notebooks",
+    ".venv",
+    "outputs",
+    "data",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["core", "scripts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
