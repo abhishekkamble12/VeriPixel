@@ -10,7 +10,7 @@ import numpy as np
 import streamlit as st
 from PIL import Image
 
-from core.images import load_rgb_image
+from core.images import load_aligned_mask, load_rgb_image
 from core.inference import TamperDetector
 from core.metrics import mask_iou_f1
 
@@ -136,9 +136,8 @@ elif selected_demo != "(None — use uploaded image)":
         image_name = demo_path.name
         gt_path = DEMO_MASKS_DIR / f"{demo_path.stem}_gt.png"
         if gt_path.is_file():
-            gt_raw = cv2.imread(str(gt_path), cv2.IMREAD_GRAYSCALE)
-            if gt_raw is not None:
-                gt_mask = (gt_raw > 127).astype(np.uint8) * 255
+            gt_raw = load_aligned_mask(gt_path, demo_path)
+            gt_mask = (gt_raw > 127).astype(np.uint8) * 255
 
 if pil_img is None or image_name is None:
     st.info("Upload a JPG, PNG, or TIFF image or pick a CASIA2 sample from the sidebar.")

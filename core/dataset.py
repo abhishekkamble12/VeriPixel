@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from core.images import binarize_mask, load_gray_mask, load_rgb_image
+from core.images import binarize_mask, load_aligned_mask, load_rgb_image
 from core.inference import DEFAULT_MEAN, DEFAULT_STD, compute_ela
 
 
@@ -50,7 +50,7 @@ class SegmentationCSVDataset(Dataset):
 
         mask_path = row.get("mask_path", "").strip()
         if mask_path:
-            mask_raw = load_gray_mask(mask_path)
+            mask_raw = load_aligned_mask(mask_path, row["image_path"])
             if mask_raw.shape[:2] != rgb.shape[:2]:
                 raise ValueError(
                     f"Mask {mask_path} shape {mask_raw.shape[:2]} != image {rgb.shape[:2]}"

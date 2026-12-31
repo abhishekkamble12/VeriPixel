@@ -22,7 +22,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from core.dataset import SegmentationCSVDataset
-from core.images import binarize_mask, load_gray_mask
+from core.images import binarize_mask, load_aligned_mask
 from core.inference import DEFAULT_MEAN, DEFAULT_STD
 from core.metrics import compute_pixel_auc, mask_iou_f1, per_image_iou_f1
 from core.runs import checkpoint_write_paths, find_best_checkpoint, find_last_checkpoint
@@ -333,19 +333,22 @@ def train_model(
     }
 
 
-def _predict_probs(model: nn.Module, loader: DataLoader, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-    probs_all, masks_all = [], []
+def _predict_probs(
+    model: nn.Module, loader: DataLoader, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    probs_all, masks_all, labels_all = [], [], []
     use_amp = device.type == "cuda"
     amp_device = "cuda" if use_amp else "cpu"
     with torch.no_grad():
-        for x, y, _ in loader:
+        for x, y, labels in loader:
             with torch.amp.autocast(amp_device, enabled=use_amp):
                 probs = torch.sigmoid(model(x.to(device)))
             probs_all.append(probs.float().cpu())
             masks_all.append(y)
+            labels_all.append(labels)
     if not probs_all:
         raise RuntimeError("Cannot predict on an empty DataLoader")
-    return torch.cat(probs_all), torch.cat(masks_all)
+    return torch.cat(probs_all), torch.cat(masks_all), torch.cat(labels_all)
 
 
 def tune_threshold(
@@ -355,7 +358,7 @@ def tune_threshold(
     thresholds: list[float] | None = None,
     log: Any = print,
 ) -> dict[str, Any]:
-    """Pick the threshold with the best mean IoU on the validation split of this model."""
+    """Pick the threshold with the best tampered-only mean IoU on validation."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt = torch.load(checkpoint_path, map_location=device, weights_only=True)
     model = build_model(cfg["arch"], cfg["encoder"], cfg["in_channels"], encoder_weights=None).to(device)
@@ -366,7 +369,11 @@ def tune_threshold(
         val_csv, int(ckpt["img_size"]), int(ckpt["in_channels"]), int(ckpt["ela_quality"]),
         cfg["batch_size"], False, cfg["num_workers"], False, cfg["seed"], device.type == "cuda",
     )
-    probs, masks = _predict_probs(model, val_loader, device)
+    probs, masks, labels = _predict_probs(model, val_loader, device)
+    tampered = labels.reshape(-1) == 1
+    if bool(tampered.any()):
+        probs = probs[tampered]
+        masks = masks[tampered]
 
     curve = []
     best_t, best_iou = 0.5, -1.0
@@ -434,7 +441,7 @@ def evaluate_split(
                 label = int(labels[b])
                 mask_path = meta.get("mask_path", "").strip()
                 if label == 1 and mask_path:
-                    gt = binarize_mask(load_gray_mask(mask_path))
+                    gt = binarize_mask(load_aligned_mask(mask_path, meta["image_path"]))
                     if gt.shape[:2] != (h, w):
                         gt = cv2.resize(gt, (w, h), interpolation=cv2.INTER_NEAREST)
                 else:

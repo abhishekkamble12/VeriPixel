@@ -15,10 +15,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from xml.etree import ElementTree
 
-import cv2
 import numpy as np
 
-from core.images import load_rgb_image
+from core.images import load_aligned_mask, load_rgb_image
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 
@@ -296,8 +295,9 @@ def build_records(
         except Exception:
             stats["corrupted"] += 1
             continue
-        mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
-        if mask is None:
+        try:
+            mask = load_aligned_mask(mask_path, img_path)
+        except Exception:
             stats["corrupted"] += 1
             continue
 
@@ -535,4 +535,15 @@ def subsample_groups(rows: list[dict[str, str]], max_samples: int, seed: int) ->
         if len(kept) >= max_samples:
             break
         kept.extend(grouped[group])
+
+    # A single large group can fill the budget before the other class is added.
+    parent_labels = {str(r.get("label", "1")) for r in rows}
+    kept_labels = {str(r.get("label", "1")) for r in kept}
+    if parent_labels >= {"0", "1"} and kept_labels != {"0", "1"}:
+        missing = "0" if "0" not in kept_labels else "1"
+        for group in ordered:
+            members = grouped[group]
+            if any(str(r.get("label", "1")) == missing for r in members):
+                kept.extend(members)
+                break
     return kept

@@ -16,7 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core.data_setup import clone_or_update_repo, ensure_ground_truth_masks  # noqa: E402
 from core.dataset import SegmentationCSVDataset  # noqa: E402
-from core.images import load_rgb_image  # noqa: E402
+from core.images import load_aligned_mask, load_rgb_image  # noqa: E402
 from core.inference import preprocess_image  # noqa: E402
 from core.splits import find_casia_dirs, find_kaggle_casia_root, subsample_groups  # noqa: E402
 from scripts.make_synthetic_data import make_synthetic_casia  # noqa: E402
@@ -95,6 +95,13 @@ def test_subsample_keeps_tampered_and_authentic_when_possible() -> None:
     assert labels == {"0", "1"}
 
 
+def test_subsample_adds_missing_class_when_first_group_fills_budget() -> None:
+    rows = [{"source_group": "giant", "label": "1", "filename": f"t{i}"} for i in range(8)]
+    rows.extend({"source_group": f"au{i}", "label": "0", "filename": f"a{i}"} for i in range(3))
+    kept = subsample_groups(rows, 4, seed=0)
+    assert {r["label"] for r in kept} == {"0", "1"}
+
+
 def test_clone_or_update_reuses_existing_checkout(tmp_path: Path) -> None:
     target = tmp_path / "VeriPixel"
     (target / "core").mkdir(parents=True)
@@ -118,3 +125,41 @@ def test_load_rgb_image_reads_jpeg(tmp_path: Path) -> None:
     rgb = load_rgb_image(path)
     assert rgb.shape == (8, 10, 3)
     assert rgb.dtype == np.uint8
+
+
+def test_exif_orientation_is_applied_to_image_and_mask(tmp_path: Path) -> None:
+    image_path = tmp_path / "oriented.jpg"
+    mask_path = tmp_path / "oriented_gt.png"
+    rgb = np.zeros((20, 40, 3), dtype=np.uint8)
+    rgb[:, :10] = [255, 0, 0]
+    mask = np.zeros((20, 40), dtype=np.uint8)
+    mask[:, :10] = 255
+    image = Image.fromarray(rgb, mode="RGB")
+    exif = image.getexif()
+    exif[274] = 6  # rotate 90 CW for display
+    image.save(image_path, format="JPEG", quality=95, exif=exif)
+    Image.fromarray(mask, mode="L").save(mask_path)
+
+    loaded = load_rgb_image(image_path)
+    aligned = load_aligned_mask(mask_path, image_path)
+    assert loaded.shape[:2] == aligned.shape[:2]
+    assert loaded.shape[0] == 40 and loaded.shape[1] == 20
+
+
+def test_partial_mask_extract_is_completed(tmp_path: Path) -> None:
+    import zipfile
+
+    data_dir = tmp_path / "data"
+    repo = data_dir / "casia2groundtruth"
+    repo.mkdir(parents=True)
+    zip_path = repo / "CASIA2.0_Groundtruth.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("CASIA2.0_Groundtruth/a_gt.png", b"one")
+        zf.writestr("CASIA2.0_Groundtruth/b_gt.png", b"two")
+    extracted = data_dir / "casia2groundtruth_extracted" / "CASIA2.0_Groundtruth"
+    extracted.mkdir(parents=True)
+    (extracted / "a_gt.png").write_bytes(b"partial")
+
+    _, mask_root = ensure_ground_truth_masks(data_dir)
+    found = sorted(p.name for p in Path(mask_root).glob("*_gt.png"))
+    assert found == ["a_gt.png", "b_gt.png"]

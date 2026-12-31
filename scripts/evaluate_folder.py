@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.images import load_rgb_image  # noqa: E402
+from core.images import load_aligned_mask, load_rgb_image  # noqa: E402
 from core.inference import TamperDetector  # noqa: E402
 from core.metrics import compute_pixel_auc, mask_iou_f1  # noqa: E402
 
@@ -124,15 +124,14 @@ def main() -> int:
 
         gt_mask: np.ndarray | None = None
         if mask_path is not None and mask_path.is_file():
-            raw_m = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
-            if raw_m is not None:
-                if raw_m.shape[:2] != rgb_np.shape[:2]:
-                    raw_m = cv2.resize(
-                        raw_m,
-                        (rgb_np.shape[1], rgb_np.shape[0]),
-                        interpolation=cv2.INTER_NEAREST,
-                    )
-                gt_mask = (raw_m > 127).astype(np.float32)
+            raw_m = load_aligned_mask(mask_path, img_path)
+            if raw_m.shape[:2] != rgb_np.shape[:2]:
+                raw_m = cv2.resize(
+                    raw_m,
+                    (rgb_np.shape[1], rgb_np.shape[0]),
+                    interpolation=cv2.INTER_NEAREST,
+                )
+            gt_mask = (raw_m > 127).astype(np.float32)
         elif label == 0:
             gt_mask = np.zeros(rgb_np.shape[:2], dtype=np.float32)
 

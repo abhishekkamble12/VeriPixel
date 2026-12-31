@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import zipfile
 from pathlib import Path
@@ -78,13 +79,27 @@ def ensure_ground_truth_masks(
             raise FileNotFoundError(f"{MASK_ZIP_NAME} not found in {repo}")
 
     extracted = data_dir / "casia2groundtruth_extracted"
-    extracted.mkdir(parents=True, exist_ok=True)
-    if not any(extracted.rglob("*_gt.png")):
+    expected = _mask_count_in_zip(zip_path)
+    have = sum(1 for _ in extracted.rglob("*_gt.png")) if extracted.is_dir() else 0
+    if have < expected:
+        tmp = extracted.parent / f"{extracted.name}.tmp"
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        tmp.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(zip_path) as zf:
-            zf.extractall(extracted)
+            zf.extractall(tmp)
+        if extracted.exists():
+            shutil.rmtree(extracted)
+        tmp.rename(extracted)
     mask_dirs = find_casia_dirs(extracted)
     mask_root = mask_dirs["mask_dir"] or extracted
     return repo, Path(mask_root)
+
+
+def _mask_count_in_zip(zip_path: Path) -> int:
+    """Count ``*_gt.png`` members so a partial extract is not treated as complete."""
+    with zipfile.ZipFile(zip_path) as zf:
+        return sum(1 for name in zf.namelist() if name.lower().endswith("_gt.png"))
 
 
 def resolve_kaggle_or_local_images(
