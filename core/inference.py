@@ -78,11 +78,31 @@ def _strip_module_prefix(state_dict: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_CHECKPOINT_DIR_CANDIDATES = (
+    Path("best.pth"),
+    Path("checkpoints") / "best.pth",
+    Path("best_checkpoint.pth"),
+    Path("casia2_best_checkpoint.pth"),
+)
+
+
+def _checkpoint_from_directory(directory: Path) -> Path | None:
+    for rel in _CHECKPOINT_DIR_CANDIDATES:
+        candidate = directory / rel
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def _resolve_checkpoint(
     ckpt_path: Path, hf_repo: str | None = None, hf_filename: str | None = None
 ) -> Path:
     if ckpt_path.is_file():
         return ckpt_path
+    if ckpt_path.is_dir():
+        found = _checkpoint_from_directory(ckpt_path)
+        if found is not None:
+            return found
 
     repo_id = hf_repo or os.environ.get("VERIPIXEL_HF_REPO")
     if repo_id:
@@ -99,8 +119,8 @@ def _resolve_checkpoint(
 
     raise FileNotFoundError(
         f"Checkpoint not found at '{ckpt_path}'. "
-        "Place 'casia2_best_checkpoint.pth' inside 'models/', pass --ckpt, "
-        "or set VERIPIXEL_HF_REPO to auto-download from Hugging Face Hub."
+        "Place 'casia2_best_checkpoint.pth' inside 'models/', pass a run folder or "
+        "'checkpoints/best.pth', or set VERIPIXEL_HF_REPO to auto-download from Hugging Face Hub."
     )
 
 

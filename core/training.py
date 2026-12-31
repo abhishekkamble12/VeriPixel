@@ -24,6 +24,7 @@ from torch.utils.data import DataLoader
 from core.dataset import SegmentationCSVDataset
 from core.inference import DEFAULT_MEAN, DEFAULT_STD
 from core.metrics import compute_batch_metrics, compute_pixel_auc, mask_iou_f1
+from core.runs import checkpoint_write_paths, find_best_checkpoint, find_last_checkpoint
 
 MODEL_PRESETS: dict[str, dict[str, Any]] = {
     "baseline": {
@@ -148,14 +149,17 @@ def train_model(
     """Train with AMP (CUDA), early stopping, and per-epoch best/last checkpoints.
 
     Writes into ```run_dir```:
-      - ```best_checkpoint.pth```: inference-ready dict (weights_only safe)
-      - ```last_checkpoint.pth```: full training state for resuming
+      - ```checkpoints/best.pth```: inference-ready dict (weights_only safe)
+      - ```checkpoints/last.pth```: full training state for resuming
       - ```history.json```: per-epoch losses and validation metrics
+
+    Existing runs that still use the old flat names (```best_checkpoint.pth``` /
+    ```last_checkpoint.pth``` in the run root) keep writing those files so resume
+    stays consistent.
     """
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    best_path = run_dir / "best_checkpoint.pth"
-    last_path = run_dir / "last_checkpoint.pth"
+    best_path, last_path = checkpoint_write_paths(run_dir)
     history_path = run_dir / "history.json"
 
     seed_everything(int(cfg["seed"]))
@@ -201,7 +205,13 @@ def train_model(
     if resume:
         resume_path = Path(resume)
         if resume_path.is_dir():
-            resume_path = resume_path / "last_checkpoint.pth"
+            found = find_last_checkpoint(resume_path)
+            if found is None:
+                raise FileNotFoundError(
+                    f"No last checkpoint in {resume_path}. Expected checkpoints/last.pth "
+                    "or last_checkpoint.pth."
+                )
+            resume_path = found
         state = torch.load(resume_path, map_location=device, weights_only=True)
         model.load_state_dict(state["model_state_dict"])
         optimizer.load_state_dict(state["optimizer_state_dict"])
@@ -289,13 +299,15 @@ def train_model(
             log(f"Early stopping triggered at epoch {epoch}.")
             break
 
-    if not best_path.is_file():
+    resolved_best = find_best_checkpoint(run_dir) or best_path
+    resolved_last = find_last_checkpoint(run_dir) or last_path
+    if not resolved_best.is_file():
         raise RuntimeError(
             f"No best checkpoint in {run_dir}. Train at least one epoch or resume from an earlier run."
         )
     return {
-        "best_path": str(best_path),
-        "last_path": str(last_path),
+        "best_path": str(resolved_best),
+        "last_path": str(resolved_last),
         "history": history,
         "best_val_iou": float(best_val_iou),
         "device": device.type,

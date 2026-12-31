@@ -56,7 +56,9 @@ VeriPixel/
 │   └── training_curves.png      # Baseline loss, IoU, and F1 curves
 ├── core/
 │   ├── __init__.py
-│   └── inference.py             # compute_ela, preprocess_image, weights_only=True TamperDetector
+│   ├── inference.py             # compute_ela, preprocess_image, weights_only=True TamperDetector
+│   ├── dataset.py, metrics.py, splits.py, training.py
+│   └── runs.py                  # run folders, runs_index.csv, run cards, best_model promotion
 ├── demo_images/
 │   ├── samples/                 # 4 real CASIA2 sample images
 │   └── masks/                   # Matching *_gt.png ground-truth binary masks
@@ -71,7 +73,9 @@ VeriPixel/
 │   ├── train.py                 # Seeded PyTorch trainer (3ch RGB or 6ch RGB+ELA) + threshold tuning
 │   └── evaluate_folder.py       # CLI evaluator: IoU/F1/ROC-AUC (with GT) & flagged-area stats
 ├── tests/
-│   └── test_inference.py        # Pytest suite (ELA, shapes, weights_only security, mock inference, AUC)
+│   ├── test_inference.py        # Pytest suite (ELA, shapes, weights_only security, mock inference, AUC)
+│   ├── test_splits.py           # Grouped split balance and filename-correction tests
+│   └── test_runs.py             # Run index, run card, checkpoint layout, and best-model promotion
 ├── app.py                       # Streamlit web application
 ├── requirements.txt             # Pinned Python dependencies
 ├── .gitignore
@@ -85,13 +89,27 @@ VeriPixel/
 
 The root notebook [`notebook.ipynb`](notebook.ipynb) is the recommended end-to-end workflow. It runs top to bottom on **Google Colab**, **Kaggle**, and locally, and imports the shared modules in `core/`.
 
-- **Colab:** open the notebook, enable a GPU, and add Colab Secrets `KAGGLE_USERNAME` and `KAGGLE_KEY` so CASIA 2.0 can be downloaded. Google Drive is mounted and each run is saved under `MyDrive/VeriPixel/runs/<timestamp>_<model>`.
-- **Kaggle:** import the notebook, attach the [casia dataset](https://www.kaggle.com/datasets/sophatvathana/casia-dataset), and enable a GPU and internet (internet is needed to clone the ground-truth masks). Runs are saved under `/kaggle/working/runs/`.
-- **Local:** run `jupyter notebook notebook.ipynb`, or set `VERIPIXEL_DATA_ROOT` to a folder containing `CASIA2/Tp`, `CASIA2/Au`, and the `*_gt.png` masks. Runs are saved under `./runs/`.
-- **Smoke test:** set `SMOKE_TEST = True` or `VERIPIXEL_SMOKE_TEST=1` for a one-epoch run on a tiny subset.
-- **Resume:** set `RESUME_FROM` (or `VERIPIXEL_RESUME`) to a previous `last_checkpoint.pth`.
+- **Colab:** open the notebook, enable a GPU, and add Colab Secrets `KAGGLE_USERNAME` and `KAGGLE_KEY` so CASIA 2.0 can be downloaded. Google Drive is mounted and outputs go under `MyDrive/VeriPixel/`.
+- **Kaggle:** import the notebook, attach the [casia dataset](https://www.kaggle.com/datasets/sophatvathana/casia-dataset), and enable a GPU and internet (internet is needed to clone the ground-truth masks). Outputs go under `/kaggle/working/VeriPixel/`, and the finished run folder is zipped into `/kaggle/working/` for download.
+- **Local:** run `jupyter notebook notebook.ipynb`, or set `VERIPIXEL_DATA_ROOT` to a folder containing `CASIA2/Tp`, `CASIA2/Au`, and the `*_gt.png` masks. Outputs go under `./outputs/VeriPixel/`.
+- **Smoke test:** set `SMOKE_TEST = True` or `VERIPIXEL_SMOKE_TEST=1` for a one-epoch run on a tiny subset. Smoke runs use a `_smoke` suffix and are never promoted to `best_model/`.
+- **Resume:** set `RESUME_FROM` (or `VERIPIXEL_RESUME`) to `checkpoints/last.pth`, the older `last_checkpoint.pth`, or the run folder.
 
-Each run folder stores `config.json`, the split CSVs, `best_checkpoint.pth`, `last_checkpoint.pth`, `history.json`, test metrics (JSON and per-image CSV), and plots. The best checkpoint loads directly in the Streamlit app.
+```text
+VeriPixel/
+  runs_index.csv
+  runs/2027-01-01_1530_ela/
+    README.md
+    config.json
+    history.json
+    checkpoints/best.pth, last.pth
+    metrics/   # test_metrics.json, test_per_image.csv, threshold_tuning.json, split_report.json
+    plots/     # sample_grid, training_curves, best_worst_predictions, single_image_demo
+    splits/    # train/val/test/metadata csv
+  best_model/  # best.pth, model_card.md, metrics.json — updated only when a run beats the current test IoU
+```
+
+`scripts/train.py --run-dir` writes the same layout. The Streamlit app loads `models/casia2_best_checkpoint.pth`, a run folder, `checkpoints/best.pth`, or `best_model/best.pth`.
 
 The earlier exploration notebook remains at [`notebooks/casia2_experiments.ipynb`](notebooks/casia2_experiments.ipynb).
 
@@ -117,7 +135,7 @@ pip install -r requirements.txt
 
 ## Getting Weights & Running the App
 
-1. **Place weights locally** at `models/casia2_best_checkpoint.pth`, **or** set `VERIPIXEL_HF_REPO=<username>/<repo>` so `TamperDetector` auto-downloads the file via `huggingface_hub`.
+1. **Place weights locally** at `models/casia2_best_checkpoint.pth`, copy a promoted `outputs/VeriPixel/best_model/best.pth`, **or** set `VERIPIXEL_HF_REPO=<username>/<repo>` so `TamperDetector` auto-downloads the file via `huggingface_hub`.
 2. **Launch Streamlit:**
    ```bash
    streamlit run app.py
@@ -157,7 +175,8 @@ python scripts/train.py \
   --epochs 25 \
   --batch-size 8 \
   --seed 42 \
-  --out models/casia2_best_checkpoint.pth
+  --out models/casia2_best_checkpoint.pth \
+  --run-dir outputs/VeriPixel/runs/2027-01-01_1530_ela
 ```
 
 ### 3. Evaluate With Ground Truth (`IoU`, `Pixel F1`, `ROC-AUC`)
@@ -178,7 +197,7 @@ python scripts/evaluate_folder.py --csv data/splits/test.csv --limit 0
 pytest -v
 ```
 
-Tests verify `compute_ela` bounds, missing-checkpoint handling, `torch.load(..., weights_only=True)` rejection of unsafe pickle payloads, `(1, 6, 384, 384)` preprocessing & normalization, mock 3-ch & 6-ch inference, and `compute_pixel_auc`.
+Tests verify `compute_ela` bounds, missing-checkpoint handling, `torch.load(..., weights_only=True)` rejection of unsafe pickle payloads, `(1, 6, 384, 384)` preprocessing & normalization, mock 3-ch & 6-ch inference, `compute_pixel_auc`, grouped splits, and the run index / run card / best-model promotion helpers.
 
 ---
 
