@@ -6,6 +6,16 @@ Place your trained PyTorch checkpoint at:
 models/casia2_best_checkpoint.pth
 ```
 
+`TamperDetector` also accepts the tidy run layout:
+
+```text
+outputs/VeriPixel/runs/<run>/checkpoints/best.pth
+outputs/VeriPixel/best_model/best.pth
+outputs/VeriPixel/best_model/          # directory containing best.pth
+```
+
+A run folder, a `best_model/` folder, or the older `best_checkpoint.pth` name all load. The Streamlit app looks at `models/casia2_best_checkpoint.pth` first, then `outputs/VeriPixel/best_model/`.
+
 Or configure `VERIPIXEL_HF_REPO=<username>/<repo>` in your environment (for example on Hugging Face Spaces) so `TamperDetector` downloads `casia2_best_checkpoint.pth` automatically via `huggingface_hub`.
 
 ## Security & Schema

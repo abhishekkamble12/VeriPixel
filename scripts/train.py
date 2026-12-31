@@ -11,14 +11,29 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core.dataset import SegmentationCSVDataset  # noqa: E402,F401  (backward-compatible import)
 from core.metrics import compute_batch_metrics  # noqa: E402,F401
+from core.runs import (  # noqa: E402
+    create_run,
+    default_output_root,
+    ensure_run_layout,
+    finalize_run,
+    model_tag_from_config,
+    resolve_run_dir,
+)
 from core.training import (  # noqa: E402
-    build_model,
     evaluate_split,
     save_evaluation,
-    seed_everything,
     train_model,
     tune_threshold,
+    write_json,
 )
+
+
+def _copy_splits(run_splits: Path, train_csv: Path, val_csv: Path, test_csv: Path | None) -> None:
+    run_splits.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(train_csv, run_splits / "train.csv")
+    shutil.copy2(val_csv, run_splits / "val.csv")
+    if test_csv is not None and test_csv.is_file():
+        shutil.copy2(test_csv, run_splits / "test.csv")
 
 
 def main() -> int:
@@ -44,22 +59,27 @@ def main() -> int:
         "--run-dir",
         type=Path,
         default=None,
-        help="Folder for best/last checkpoints, history, and metrics (default: alongside --out).",
+        help="Run folder for the tidy layout (checkpoints/, metrics/, plots/, splits/). "
+        "Default: a new folder under ./outputs/VeriPixel/runs/.",
     )
     parser.add_argument(
         "--resume",
         type=Path,
         default=None,
-        help="Resume from a last_checkpoint.pth file or a run directory containing one.",
+        help="Resume from last.pth / last_checkpoint.pth, or a run directory containing one.",
     )
     parser.add_argument(
         "--encoder-weights",
         default="imagenet",
         help="Encoder pretraining ('imagenet') or 'none' for random initialization.",
     )
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help="Mark this run as a smoke test (_smoke suffix; never promoted to best_model).",
+    )
     args = parser.parse_args()
 
-    run_dir = args.run_dir or args.out.parent
     cfg = {
         "arch": args.arch,
         "encoder": args.encoder,
@@ -75,26 +95,61 @@ def main() -> int:
         "seed": args.seed,
         "num_workers": args.num_workers,
         "encoder_weights": None if args.encoder_weights.lower() == "none" else args.encoder_weights,
+        "smoke_test": bool(args.smoke_test),
     }
+    model = model_tag_from_config(cfg)
+    output_root = default_output_root("local")
 
-    result = train_model(cfg, args.train_csv, args.val_csv, run_dir, resume=args.resume)
-    tuned = tune_threshold(result["best_path"], args.val_csv, cfg)
+    if args.resume and args.run_dir is None:
+        run_dir = resolve_run_dir(args.resume)
+        run = ensure_run_layout(run_dir)
+    elif args.run_dir is not None:
+        run = ensure_run_layout(args.run_dir, output_root=output_root if args.run_dir.parent.name == "runs" else None)
+    else:
+        run = create_run(output_root, model=model, smoke_test=args.smoke_test)
+
+    _copy_splits(run.splits_dir, args.train_csv, args.val_csv, args.test_csv)
+    write_json({"config": cfg, "environment": "local", "model": model}, run.config_path)
+
+    result = train_model(cfg, args.train_csv, args.val_csv, run.run_dir, resume=args.resume)
+    best_ckpt = Path(result["best_path"])
+    tuned = tune_threshold(best_ckpt, args.val_csv, cfg)
+    write_json(tuned, run.metrics_dir / "threshold_tuning.json")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    if Path(result["best_path"]).resolve() != args.out.resolve():
-        shutil.copy2(result["best_path"], args.out)
+    if best_ckpt.resolve() != args.out.resolve():
+        shutil.copy2(best_ckpt, args.out)
     print(
         f"Saved checkpoint to {args.out} | best_threshold={tuned['best_threshold']:.2f} | "
         f"val_iou={tuned['val_iou']:.4f}"
     )
 
+    test_metrics = None
     if args.test_csv is not None and args.test_csv.is_file():
-        evaluation = evaluate_split(args.out, args.test_csv, cfg)
-        paths = save_evaluation(evaluation, run_dir, prefix="test")
+        evaluation = evaluate_split(best_ckpt, args.test_csv, cfg)
+        paths = save_evaluation(evaluation, run.metrics_dir, prefix="test")
+        test_metrics = evaluation["summary"]
         s = evaluation["summary"]
         fmt = lambda v: "n/a" if v is None else f"{v:.4f}"  # noqa: E731
         print(f"Test IoU: {fmt(s['iou'])} | Test F1: {fmt(s['f1'])} | Test AUC: {fmt(s['auc'])}")
         print(f"Saved test metrics to {paths['metrics_json']} and {paths['per_image_csv']}")
+
+    finished = finalize_run(
+        run,
+        platform="local",
+        model=model,
+        smoke_test=args.smoke_test,
+        config=cfg,
+        history=result["history"],
+        test_metrics=test_metrics or {},
+        threshold=tuned["best_threshold"],
+        repo_root=PROJECT_ROOT,
+    )
+    print(f"Run folder: {run.run_dir}")
+    print(f"Run card: {finished['run_card']}")
+    print(f"Index: {finished['index_path']}")
+    if finished["promoted"]:
+        print(f"Promoted checkpoint to {run.best_model_dir}")
     return 0
 
 

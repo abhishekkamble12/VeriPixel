@@ -8,9 +8,23 @@ from PIL import Image, ImageOps
 
 from core.inference import TamperDetector
 
-CKPT_PATH = "models/casia2_best_checkpoint.pth"
+CKPT_CANDIDATES = (
+    Path("models/casia2_best_checkpoint.pth"),
+    Path("outputs/VeriPixel/best_model/best.pth"),
+    Path("outputs/VeriPixel/best_model"),
+)
 DEMO_SAMPLES_DIR = Path("demo_images/samples")
 DEMO_MASKS_DIR = Path("demo_images/masks")
+
+
+def resolve_app_checkpoint() -> str:
+    for candidate in CKPT_CANDIDATES:
+        if candidate.is_file() or candidate.is_dir():
+            return str(candidate)
+    return str(CKPT_CANDIDATES[0])
+
+
+CKPT_PATH = resolve_app_checkpoint()
 
 st.set_page_config(
     page_title="VeriPixel — Image Forgery Localization",
