@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core.inference import TamperDetector  # noqa: E402
+from core.metrics import compute_pixel_auc  # noqa: E402,F401  (re-exported for tests)
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 
@@ -25,24 +26,6 @@ def collect_images(folder: Path, limit: int) -> list[Path]:
         and not p.name.lower().endswith("_gt.png")
     )
     return files[:limit] if limit > 0 else files
-
-
-def compute_pixel_auc(y_true: np.ndarray, y_score: np.ndarray) -> float | None:
-    """Compute exact ROC-AUC via sorting without external dependencies."""
-    y_true = y_true.astype(np.uint8).ravel()
-    y_score = y_score.astype(np.float64).ravel()
-    pos_total = int(y_true.sum())
-    neg_total = int(y_true.size - pos_total)
-    if pos_total == 0 or neg_total == 0:
-        return None
-
-    order = np.argsort(-y_score, kind="mergesort")
-    y_sorted = y_true[order]
-    tps = np.cumsum(y_sorted, dtype=np.float64)
-    fps = np.cumsum(1 - y_sorted, dtype=np.float64)
-    tpr = np.concatenate([[0.0], tps / pos_total])
-    fpr = np.concatenate([[0.0], fps / neg_total])
-    return float(np.trapezoid(tpr, fpr))
 
 
 def _find_mask_for_image(image_path: Path, mask_dir: Path) -> Path | None:

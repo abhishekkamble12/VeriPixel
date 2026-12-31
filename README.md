@@ -1,5 +1,8 @@
 # VeriPixel — Image Forgery Localization
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/abhishekkamble12/VeriPixel/blob/main/notebook.ipynb)
+[![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/abhishekkamble12/VeriPixel/blob/main/notebook.ipynb)
+
 VeriPixel is an end-to-end PyTorch image manipulation localization project featuring a **leakage-free CASIA 2.0 training pipeline**, **pixel-level evaluation tools (IoU, Pixel F1, ROC-AUC)**, and a **Streamlit web application** with built-in Error Level Analysis (ELA) visualization.
 
 > **Current Model Honesty Note:** The trained checkpoint currently included locally (`models/casia2_best_checkpoint.pth`) is the **3-channel RGB `Unet` (`resnet34`) baseline (`256×256`)** trained on CASIA 2.0 tampered pairs (`Test IoU: 0.2704`, `Test Pixel F1: 0.3218`). In this mode, the ELA map is computed in the UI for visual forensic inspection only. A full **6-channel RGB + ELA `UnetPlusPlus` (`efficientnet-b3`, `384×384`)** training pipeline is implemented in `scripts/train.py` and ready for GPU training and ablation.
@@ -60,8 +63,9 @@ VeriPixel/
 ├── models/
 │   ├── casia2_best_checkpoint.pth  # Local weights (git-ignored)
 │   └── README.md                # Checkpoint schema & Hugging Face Hub auto-download guide
+├── notebook.ipynb               # Self-contained Colab/Kaggle/local training & evaluation notebook
 ├── notebooks/
-│   └── casia2_experiments.ipynb # Cleaned Colab exploration & baseline training notebook
+│   └── casia2_experiments.ipynb # Original Colab exploration notebook
 ├── scripts/
 │   ├── prepare_splits.py        # Leakage-free Union-Find grouped train/val/test CSV builder
 │   ├── train.py                 # Seeded PyTorch trainer (3ch RGB or 6ch RGB+ELA) + threshold tuning
@@ -75,6 +79,21 @@ VeriPixel/
 ```
 
 ---
+
+
+## Run the notebook
+
+The root notebook [`notebook.ipynb`](notebook.ipynb) is the recommended end-to-end workflow. It runs top to bottom on **Google Colab**, **Kaggle**, and locally, and imports the shared modules in `core/`.
+
+- **Colab:** open the notebook, enable a GPU, and add Colab Secrets `KAGGLE_USERNAME` and `KAGGLE_KEY` so CASIA 2.0 can be downloaded. Google Drive is mounted and each run is saved under `MyDrive/VeriPixel/runs/<timestamp>_<model>`.
+- **Kaggle:** import the notebook, attach the [casia dataset](https://www.kaggle.com/datasets/sophatvathana/casia-dataset), and enable a GPU and internet (internet is needed to clone the ground-truth masks). Runs are saved under `/kaggle/working/runs/`.
+- **Local:** run `jupyter notebook notebook.ipynb`, or set `VERIPIXEL_DATA_ROOT` to a folder containing `CASIA2/Tp`, `CASIA2/Au`, and the `*_gt.png` masks. Runs are saved under `./runs/`.
+- **Smoke test:** set `SMOKE_TEST = True` or `VERIPIXEL_SMOKE_TEST=1` for a one-epoch run on a tiny subset.
+- **Resume:** set `RESUME_FROM` (or `VERIPIXEL_RESUME`) to a previous `last_checkpoint.pth`.
+
+Each run folder stores `config.json`, the split CSVs, `best_checkpoint.pth`, `last_checkpoint.pth`, `history.json`, test metrics (JSON and per-image CSV), and plots. The best checkpoint loads directly in the Streamlit app.
+
+The earlier exploration notebook remains at [`notebooks/casia2_experiments.ipynb`](notebooks/casia2_experiments.ipynb).
 
 ## Setup
 
