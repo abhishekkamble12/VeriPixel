@@ -104,6 +104,11 @@ class _DownloadServer:
                 range_header = self.headers.get("Range", "")
                 if range_header.startswith("bytes="):
                     start = int(range_header.split("=", 1)[1].split("-", 1)[0] or 0)
+                    if start >= len(payload):
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{len(payload)}")
+                        self.end_headers()
+                        return
                     self.send_response(206)
                     self.send_header(
                         "Content-Range",
@@ -319,6 +324,62 @@ def test_credentials_are_loaded_without_writing_files(
     message = download_error_message("HTTP 403")
     assert "secret-token" not in message
     assert "Generate New Token" in message
+
+
+def test_unreadable_credential_files_do_not_block_public_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kaggle_dir = tmp_path / ".kaggle"
+    kaggle_dir.mkdir()
+    (kaggle_dir / "access_token").write_bytes(b"\xff\xfe not-utf8")
+    (kaggle_dir / "kaggle.json").write_bytes(b"\xff\xfe not-json")
+    monkeypatch.delenv("KAGGLE_API_TOKEN", raising=False)
+    monkeypatch.delenv("KAGGLE_USERNAME", raising=False)
+    monkeypatch.delenv("KAGGLE_KEY", raising=False)
+    loaded = load_kaggle_credentials(kaggle_dir=kaggle_dir)
+    assert loaded == {}
+
+    payload = _casia_zip_bytes()
+    with _DownloadServer(payload) as server:
+        root = ensure_casia_images(
+            "local",
+            None,
+            tmp_path / "data",
+            download_url=server.url,
+            credentials=loaded,
+        )
+    assert find_casia_dirs(root)["tp_dir"] is not None
+
+
+def test_auth_fallback_resumes_partial_download(tmp_path: Path) -> None:
+    payload = _casia_zip_bytes()
+    with _DownloadServer(payload, truncate_first=32) as server:
+        root = ensure_casia_images(
+            "colab",
+            None,
+            tmp_path,
+            download_url=server.url,
+            credentials={"KAGGLE_API_TOKEN": "unit-test-token"},
+        )
+    assert find_casia_dirs(root)["tp_dir"] is not None
+    assert any(req["authorization"].startswith("Bearer ") for req in server.requests)
+    assert any(req["range"].startswith("bytes=") for req in server.requests)
+
+
+def test_complete_partial_archive_handles_http_416(tmp_path: Path) -> None:
+    payload = _casia_zip_bytes()
+    (tmp_path / "casia-dataset.zip.partial").write_bytes(payload)
+    with _DownloadServer(payload) as server:
+        root = ensure_casia_images(
+            "colab",
+            None,
+            tmp_path,
+            download_url=server.url,
+            credentials={},
+        )
+    assert casia_download_ready(root)
+    assert find_casia_dirs(root)["tp_dir"] is not None
+    assert any(req["range"].startswith("bytes=") for req in server.requests)
 
 
 def test_partial_marker_blocks_reuse(tmp_path: Path) -> None:

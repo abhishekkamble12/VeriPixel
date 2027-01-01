@@ -190,7 +190,7 @@ def load_kaggle_credentials(
     if "KAGGLE_API_TOKEN" not in values:
         token_file = config_dir / "access_token"
         if token_file.is_file():
-            token = _clean_secret(token_file.read_text(encoding="utf-8"))
+            token = _read_secret_file(token_file)
             if token:
                 values["KAGGLE_API_TOKEN"] = token
     if "KAGGLE_USERNAME" not in values or "KAGGLE_KEY" not in values:
@@ -198,7 +198,7 @@ def load_kaggle_credentials(
         if legacy.is_file():
             try:
                 payload = json.loads(legacy.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 payload = {}
             if isinstance(payload, dict):
                 user = _clean_secret(payload.get("username"))
@@ -312,6 +312,14 @@ def _clean_secret(value: object) -> str | None:
     return text or None
 
 
+def _read_secret_file(path: Path) -> str | None:
+    """Read a credential file, ignoring unreadable or non-text leftovers."""
+    try:
+        return _clean_secret(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def _zip_path_for(target: Path) -> Path:
     return target.parent / f"{target.name}.zip"
 
@@ -343,8 +351,6 @@ def _download_casia_archive(
             "Authenticated download did not succeed. Retrying the public download "
             "without credentials."
         )
-        if partial_path.exists():
-            partial_path.unlink()
         try:
             _download_with_resume(download_url, partial_path, {})
         except DatasetDownloadError as second_error:
@@ -369,7 +375,14 @@ def _download_with_resume(url: str, partial_path: Path, headers: Mapping[str, st
 
     try:
         response, final_url = _open_download(url, request_headers)
-    except DatasetDownloadError:
+    except DatasetDownloadError as exc:
+        if existing and "HTTP 416" in str(exc):
+            if zipfile.is_zipfile(partial_path):
+                print("Partial archive is already complete.")
+                return
+            partial_path.unlink(missing_ok=True)
+            _download_with_resume(url, partial_path, headers)
+            return
         raise
     except Exception as exc:  # network failures, timeouts
         raise DatasetDownloadError(str(exc)) from exc
