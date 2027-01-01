@@ -75,7 +75,8 @@ The 4-sample demo is a UI check, not a benchmark. The 731-image row is the old p
 
 The root [`notebook.ipynb`](notebook.ipynb) is the recommended end-to-end workflow.
 
-- **Colab:** open the notebook, enable a GPU, add Colab Secrets `KAGGLE_USERNAME` and `KAGGLE_KEY`. Drive mounts at `MyDrive/VeriPixel/`.
+- **Colab:** open the notebook, enable a GPU (*Runtime → Change runtime type → GPU*), choose smoke test vs full training, then *Runtime → Run all*. The public CASIA dataset downloads without a Kaggle account. Drive mounts at `MyDrive/VeriPixel/`.
+- **Optional Kaggle credentials:** only if a download is refused. On Kaggle, click **Generate New Token** at [kaggle.com/settings/api](https://www.kaggle.com/settings/api) and add Colab Secret `KAGGLE_API_TOKEN`. Legacy `KAGGLE_USERNAME` / `KAGGLE_KEY` still work. Credentials are never printed or saved by the notebook.
 - **Kaggle:** attach [casia dataset](https://www.kaggle.com/datasets/sophatvathana/casia-dataset), enable GPU and internet (needed to clone the mask repository). Outputs go to `/kaggle/working/VeriPixel/`.
 - **Local:** `jupyter notebook notebook.ipynb`, or set `VERIPIXEL_DATA_ROOT` to a folder with `CASIA2/Tp`, `CASIA2/Au`, and `*_gt.png` masks.
 - **Smoke test:** `SMOKE_TEST = True` or `VERIPIXEL_SMOKE_TEST=1`. CI generates a tiny synthetic CASIA-like set with `scripts/make_synthetic_data.py`.
@@ -164,7 +165,7 @@ VeriPixel/
 ├── app.py                       # Streamlit demo
 ├── assets/                      # README figures from the old pipeline
 ├── core/
-│   ├── data_setup.py            # clone / Kaggle / mask-extraction helpers
+│   ├── data_setup.py            # clone / public CASIA download / mask-extraction helpers
 │   ├── dataset.py               # CSV segmentation dataset (3-ch or 6-ch)
 │   ├── images.py                # EXIF-aware RGB loading shared by train and serve
 │   ├── inference.py             # ELA, preprocess, TamperDetector
